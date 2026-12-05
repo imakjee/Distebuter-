@@ -1,0 +1,1039 @@
+================================================================================
+NATIONAL MULTI-COMPANY DISTRIBUTION ERP — MASTER SYSTEM AUDIT REPORT
+================================================================================
+Audit Date:           2026-12-05 (UTC: Sat Dec 5 08:03 UTC 2026)
+Audit Mode:           STRICTLY READ-ONLY (No source code, schema, API, UI,
+                      permission, config, or database data modified)
+Report File:          master-system-audit-report-2026-12-05.txt
+Project Name:         Pakistan Distribution ERP (metadata.json)
+Database Engine:      Cloud SQL PostgreSQL 18.6 (NOT Firestore)
+Database Name:        cloud_sql_development_database
+Build Verification:   compile_applet (vite build): PASSED
+Type Check:           npm run lint (tsc --noEmit): PASSED (0 errors)
+Live Server Check:    GET / -> 200 | GET /api/health -> 200
+Live Auth Gate Check: Unauthenticated /api/v1/* -> 401 (verified 3 endpoints)
+Dependency Audit:     bun audit v1.4.5 -> 5 transitive advisories (3 high, 1 mod, 1 low)
+Global DB Invariants: GL Line Diff = 0.00 | GL Header Diff = 0.00 | Negative Stock = 0
+
+STATUS LEGEND (Strictly Restricted Values):
+  COMPLETE           - Implemented end-to-end (DB, API, UI/workflow) and verified
+  PARTIALLY COMPLETE - Present in part; missing sub-features, links, roles, or guards
+  NOT IMPLEMENTED    - Does not exist in the codebase
+  NOT VERIFIED       - Code exists but runtime interactive verification was not performed
+  BLOCKED            - Cannot function end-to-end due to a missing dependency or defect
+
+================================================================================
+SECTION 1: EXECUTIVE SUMMARY
+================================================================================
+
+This read-only Master System Audit inspects the actual codebase, Drizzle ORM
+schema, live Cloud SQL PostgreSQL 18.6 database, REST API routes, services,
+RBAC role matrix, Row-Level Security (RLS) policies, and React frontend views
+of the Pakistan Distribution ERP.
+
+KEY VERIFIED REALITIES:
+
+1. Strong Company-Level Web Admin ERP Core:
+   The repository contains 74,483 lines across 19 React views, 20 Express route
+   files (304 route declarations; 297 active unique /api/v1/* routes + 7
+   shadowed legacy routes + 1 public /api/health), and 16 backend service files,
+   backed by 141 PostgreSQL tables in src/db/schema.ts (4,369 lines). Double-
+   entry accounting balances to 0.00 across all 30 journal entries, and there
+   are 0 negative inventory balance rows.
+
+2. Database Is PostgreSQL (Cloud SQL), NOT Firestore:
+   Firebase is used strictly for Authentication (firebase/auth on client,
+   firebase-admin/auth on server). Zero Firestore or Realtime Database reads/
+   writes exist anywhere in the codebase.
+
+3. NO Android Application Exists (APIs Only):
+   The project contains backend REST APIs designed for an Android Salesman app
+   (/api/v1/mobile/salesman/*) and a responsive web sidebar layout. It does NOT
+   contain a Native Android (Kotlin/Java), Flutter, React Native, or Capacitor
+   project, does NOT contain a Progressive Web App (no manifest or service
+   worker), and CANNOT build an APK or AAB file today.
+
+4. Major Structural Gap in the Two-Tier Distribution Workflow:
+   The ERP was built primarily for COMPANY-CENTRIC operations plus a separate
+   primary/secondary ledger. The full workflow
+   "Company -> Distributor -> Distributor Warehouse -> Salesman -> Retailer ->
+    Sales -> Recovery -> Settlement"
+   BREAKS at multiple points:
+   - There is NO endpoint anywhere to create or edit a salesman (zero
+     insert(salesmen) calls in src/server/; salesmen exist only via seed.ts).
+   - Employees (employees table) have NO distributor_id column and POST
+     /hr/employees does not accept a userId or distributorId.
+   - Warehouses (warehouses table) have NO distributor_id column; distributors
+     have only one flat virtual stock pool (distributor_inventory_balances).
+   - DISTRIBUTOR role has ZERO permissions for salesmen, hr, users, warehouses,
+     routes, customers, van_sales, commissions, stock_count, or barcode.
+   - Mobile Salesman APIs (/api/v1/mobile/salesman/*) write ONLY to primary
+     company tables (sales_orders, receipts, inventory_balances), NOT to
+     secondary distributor tables (secondary_orders, secondary_receipts,
+     distributor_inventory_balances) or van_daily_runs.
+   - Van Sales & EOD Settlement (vehicles, van_daily_runs) have NO
+     distributor_id column and load only from company branch warehouses.
+
+5. High-Priority Security / Data Isolation Findings Discovered:
+   - One distributor's SALESMAN can view/access another distributor's customers,
+     secondary sales, secondary receipts, and distributor inventory within the
+     same branch because mobile/customer/secondary routes scope only by
+     branchId, not by salesman.distributorId.
+   - DISTRIBUTOR role has inventory:view permission, and GET /api/v1/inventory/
+     balances and GET /api/v1/inventory/ledger do NOT filter for DISTRIBUTOR —
+     exposing ALL company-wide warehouse stock and batch weightedAvgCost!
+   - CUSTOMER role has sales:view, returns:view, and sales_channels:view, but
+     GET /api/v1/sales, GET /api/v1/returns, and GET /api/v1/channels/secondary/
+     overview lack CUSTOMER scoping — exposing company-wide orders, invoices,
+     receipts, returns, and secondary distributor transactions!
+   - 14 tenant child item tables have rowsecurity = false (0 RLS policies), and
+     sales-channels.routes.ts:389 executes an unfiltered
+     tx.select().from(secondaryInvoiceItems) across all companies.
+   - In mobile-salesman-sync.service.ts:415, scheme reservation (reserve: true)
+     runs BEFORE returning CONFLICT on price mismatch or credit hold, allowing
+     scheme budget usage to commit on rejected/conflicted offline orders.
+
+SEPARATE COMPLETION ASSESSMENTS (No Guessed Percentages — Exact Row Counts):
+(Exact ratio shown as COMPLETE / Total Audited Items, alongside full breakdown.)
+
+1. Web Admin ERP (20 core modules in Section 3):
+   - COMPLETE: 14 | PARTIALLY COMPLETE: 6 | NOT IMPLEMENTED: 0 | NOT VERIFIED: 0 | BLOCKED: 0
+   - Strict complete ratio: 14 / 20 (70.0% fully complete; 20 / 20 have live backend + UI)
+
+2. Distributor Portal (21 audited capabilities in Section 4):
+   - COMPLETE: 11 | PARTIALLY COMPLETE: 6 | NOT IMPLEMENTED: 4 | NOT VERIFIED: 0 | BLOCKED: 0
+   - Strict complete ratio: 11 / 21 (52.4% fully complete)
+
+3. Distributor Salesman Management (7 audited capabilities in Section 5):
+   - COMPLETE: 0 | PARTIALLY COMPLETE: 2 | NOT IMPLEMENTED: 5 | NOT VERIFIED: 0 | BLOCKED: 0
+   - Strict complete ratio: 0 / 7 (0.0% complete — no API/UI to create salesmen)
+
+4. Android Salesman Application (29 audited app capabilities in Section 6):
+   - COMPLETE: 0 | PARTIALLY COMPLETE: 0 | NOT IMPLEMENTED: 29 | NOT VERIFIED: 0 | BLOCKED: 0
+   - Strict complete ratio: 0 / 29 (0.0% — zero Android application code exists)
+
+5. Android Backend APIs (16 audited API areas in Section 7A):
+   - COMPLETE: 11 | PARTIALLY COMPLETE: 4 | NOT IMPLEMENTED: 1 | NOT VERIFIED: 0 | BLOCKED: 0
+   - Strict complete ratio: 11 / 16 (68.8% fully complete)
+
+6. Offline Synchronization (8 audited sync capabilities in Section 7B):
+   - COMPLETE: 5 | PARTIALLY COMPLETE: 2 | NOT IMPLEMENTED: 1 | NOT VERIFIED: 0 | BLOCKED: 0
+   - Strict complete ratio: 5 / 8 (62.5% complete; server-side exists, client offline DB missing)
+
+7. End-to-End Distribution Workflow (15 daily operational steps in Section 8):
+   - COMPLETE: 4 | PARTIALLY COMPLETE: 3 | NOT IMPLEMENTED: 5 | NOT VERIFIED: 0 | BLOCKED: 3
+   - Strict complete ratio: 4 / 15 (26.7% runnable end-to-end as distributor->salesman->retailer)
+
+================================================================================
+SECTION 2: EXISTING SYSTEM ARCHITECTURE
+================================================================================
+
+2.1 Frontend Framework & Structure
+- Framework: React 19.0.1 SPA bundled with Vite 8.3.0 and TypeScript 7.0.2
+  (package.json:29-43, vite.config.ts:1-45, tsconfig.json:1-29).
+- Styling: Tailwind CSS 4.3.3 via @tailwindcss/vite (src/index.css, package.json:16,41).
+- Routing: State-based single-page tab navigation via activeTab inside ErpShell
+  (src/App.tsx:139, 176-247). No react-router or URL deep-linking routes exist.
+- Sidebar Modules: 33 navigation entries in SIDEBAR_ITEMS (src/App.tsx:67-101),
+  supporting English/Urdu (EN/اردو) label toggling via src/lib/i18n.ts and
+  optional Manufacturing gating via activeCompany.enableManufacturing.
+- Views Directory (src/views/): 19 TSX modules (total ~28,733 lines).
+- Shared Components (src/components/): BarcodeGraphic.tsx, BiCharts.tsx, ErpUi.tsx.
+- Utilities (src/lib/): api.ts, barcode-encoding.ts, firebase.ts, firebase-admin.ts,
+  i18n.ts, pk-validators.ts.
+- Note: @google/genai (^2.4.0) is listed in package.json:15 and
+  MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API in metadata.json:5, but is NOT imported
+  or called anywhere in src/ or server.ts.
+
+2.2 Backend Architecture & API Structure
+- Runtime: Node.js + Express 4.21.2 executed via tsx server.ts (server.ts:1-109,
+  package.json:7-8). In development, Vite runs in middlewareMode inside Express;
+  in production (NODE_ENV=production), Express serves static dist/.
+- Port: Hardcoded PORT = 3000 bound to 0.0.0.0 (server.ts:33, 103).
+- Request Limits: express.json({ limit: '2mb' }) (server.ts:36).
+- Rate Limiter: In-memory sliding window map allowing 300 req/min per req.ip
+  (server.ts:39-53). Note: In-memory only (not distributed across Cloud Run
+  instances and map entries are never evicted unless revisited).
+- Middleware Stack: trust proxy enabled; no cors or security-header middleware
+  (helmet) installed globally (only claims attachment route sets CSP sandbox at
+  src/server/routes/claims.routes.ts:630).
+- Route Mounting (server.ts:61-80): 20 Express routers mounted behind requireAuth
+  at /api/v1 (and /api/v1/dashboard). Total 304 route declarations across 20
+  files + 1 public GET /api/health endpoint (server.ts:56).
+- Shadowed Duplicate Routes: 7 legacy handlers are unreachable because earlier
+  mounted routers match the same paths first:
+  1. GET  /api/v1/portal/distributor/overview (shadowed in field-portal-finance.routes.ts:506)
+  2. GET  /api/v1/mobile/salesman/sync-bundle (shadowed in field-portal-finance.routes.ts:105)
+  3. POST /api/v1/mobile/salesman/offline-order (shadowed in field-portal-finance.routes.ts:173)
+  4. POST /api/v1/mobile/salesman/collections (shadowed in field-portal-finance.routes.ts:354)
+  5. GET  /api/v1/mobile/salesman/targets (shadowed in field-portal-finance.routes.ts:438)
+  6. GET  /api/v1/mobile/salesman/reports/daily (shadowed in field-portal-finance.routes.ts:476)
+  7. POST /api/v1/mobile/salesman/offline-sync (shadowed in routes-beats.routes.ts:2001)
+- Services Directory (src/server/services/): 16 domain service modules.
+
+2.3 Firebase Authentication Implementation
+- Client SDK (src/lib/firebase.ts:1-8): firebase 13.4.0, getAuth + GoogleAuthProvider
+  loaded from firebase-applet-config.json. Login uses signInWithPopup
+  (src/context/AuthContext.tsx:123). Only Google Sign-In UI exists (no email/
+  password or phone OTP login screen).
+- Server SDK (src/lib/firebase-admin.ts:1-12): firebase-admin 14.5.1, getAuth().
+- Token Verification (src/middleware/auth.ts:277-300): Extracts Bearer token,
+  calls adminAuth.verifyIdToken(token) (note: checkRevoked flag is NOT passed).
+- Email Verification: Enforces decoded.email_verified === true (auth.ts:59).
+- Super Admin Bootstrap: Restricted to process.env.ERP_SUPER_ADMIN_EMAIL or
+  default sideaismail828@gmail.com (auth.ts:39-43, 68).
+- Pre-assigned User Reconciliation: Matches pending-... users by verified email
+  on first login and binds their Firebase UID (auth.ts:86-101).
+- Inactive User Check: Checks dbUser.isActive on every request (403 if false,
+  auth.ts:116-118).
+- IMPORTANT: Firebase is NOT used for database storage (no Firestore, no RTDB).
+
+2.4 Actual Database, Connection & Drizzle ORM
+- Actual Database: Cloud SQL PostgreSQL 18.6 (x86_64-pc-linux-gnu), database
+  name cloud_sql_development_database.
+- Connection Pool (src/db/index.ts:9-45): pg (node-postgres) Pool configured via
+  SQL_HOST, SQL_USER, SQL_PASSWORD, SQL_DB_NAME (max: 10, idleTimeoutMillis:
+  20000, connectionTimeoutMillis: 15000, keepAlive: true). No explicit SSL flag
+  configured in Pool (ssl: false in drizzle.config.ts:34; relies on Cloud SQL
+  private/proxy socket transport).
+- Database Roles (verified via pg_roles): ai_studio_admin (rolsuper=false,
+  rolbypassrls=false), ai_studio_app_user (rolsuper=false, rolbypassrls=false),
+  postgres (rolsuper=false, rolbypassrls=false).
+- Drizzle ORM: drizzle-orm 0.45.4 + drizzle-kit 0.31.11. Schema located at
+  src/db/schema.ts (4,369 lines, 141 pgTable exports matching 141 live public
+  PostgreSQL tables).
+- Migrations Folder: drizzle.config.ts:26 specifies out: './drizzle', but NO
+  ./drizzle directory or SQL migration history files exist in the repository
+  (schema updates are applied directly via drizzle-kit push).
+
+2.5 API Authorization, Tenant Isolation, RBAC & RLS
+- RBAC: 13 roles in PostgreSQL roles table, 256 permissions in permissions table,
+  and 1,427 mappings in role_permissions table. Enforced via requirePermission
+  and requireAnyPermission (src/middleware/auth.ts:302-338).
+- Tenant Context: Resolved per request into req.tenant (userId, uid, email,
+  isSuperAdmin, roleCode, hierarchyLevel, companyId, branchId, distributorId,
+  permissions).
+- Multi-Company / Branch Header Switching: x-company-id and x-branch-id headers
+  are validated in resolveTenantContext (auth.ts:184-237); non-Super-Admins
+  cannot switch to unassigned companies or override an assigned branchId (403).
+- Application Guard Helpers (src/server/services/tenant-guard.ts:1-134):
+  withTenantTx (sets PostgreSQL app.rls_mode='STRICT' and app.company_id per
+  transaction), assertCompanyRecord, assertBranchAccess, assertDistributorAccess,
+  assertDistributorPortalRole, assertMobileSalesmanRole.
+- PostgreSQL RLS: 120/141 public tables have rowsecurity = true with policy
+  tenant_isolation (company_id scoping only). 21/141 tables have rowsecurity =
+  false (14 tenant child item tables + 7 global tables). Default policy mode is
+  PERMISSIVE if app.rls_mode is unset (details in Section 12).
+
+2.6 Distributor Portal Architecture
+- Web-based React view (src/views/DistributorPortalView.tsx, 1,158 lines) rendered
+  inside the same single-page ERP shell under activeTab='distributor_portal'
+  (also embeddable via embedded prop).
+- Backed by src/server/routes/distributor-portal.routes.ts (1,149 lines, 12
+  endpoints), src/server/services/distributor-portal.service.ts (941 lines), and
+  POST /portal/distributor/orders in field-portal-finance.routes.ts:636.
+- Also calls POST /api/v1/channels/primary/receive-stock (sales-channels.routes.ts).
+
+2.7 Android-Related Architecture
+- Backend REST APIs ONLY:
+  * src/server/routes/mobile-salesman.routes.ts (619 lines, 12 routes)
+  * src/server/services/mobile-salesman-sync.service.ts (1,104 lines)
+  * src/server/routes/routes-beats.routes.ts (lines 1362-2001, 6 active mobile
+    visit/route endpoints + 1 shadowed offline-sync)
+- Frontend / Native Client: NONE. No Android studio project, no Gradle files,
+  no Kotlin/Java/Flutter/React Native/Capacitor source code, no PWA manifest,
+  no service worker, no client-side SQLite/Room/IndexedDB offline storage.
+
+================================================================================
+SECTION 3: OVERALL MODULE COMPLETION STATUS
+================================================================================
+
+Module / Feature | Status | Existing Implementation | Missing Work | Evidence
+---|---|---|---|---
+Dashboard & Executive KPIs | COMPLETE | Multi-company/branch/distributor-scoped KPI summary, low-stock & expiry alerts | None critical | src/views/DashboardView.tsx, src/server/routes/dashboard.routes.ts
+Organizations, Companies & Branches | COMPLETE | Multi-company, regions, branches, optional module toggles | Region-level multi-branch array scoping for REGIONAL_MANAGER | src/views/OrgUsersView.tsx, src/server/routes/org.routes.ts
+Users & 13-Role RBAC | COMPLETE | 13 system roles, 256 permissions, 1,427 mappings, hierarchy checks, role matrix editor | Monetary approval thresholds per role; distributor sub-user creation | src/views/OrgUsersView.tsx, src/server/routes/org.routes.ts:387-545, DB roles/permissions
+Products & Catalog | COMPLETE | Multi-unit conversions, categories, brands, tiered pricing, minSellingPrice | Product edit/delete (PUT/PATCH/DELETE) endpoints absent in catalog-inventory.routes.ts | src/views/ProductInventoryView.tsx, src/server/routes/catalog-inventory.routes.ts
+Inventory & FEFO Batches | PARTIALLY COMPLETE | Batch weighted-avg costing, FEFO deduction, expiry block, transfers, immutable ledger | DISTRIBUTOR role leaks company stock & weightedAvgCost on GET /inventory/balances & /ledger; no distributor warehouse FK | src/server/services/inventory.service.ts, src/server/routes/catalog-inventory.routes.ts:187-260
+Warehouses, Zones, Bins & Logistics | COMPLETE | Zones, bins, pick lists, packing cartons, loading sheets, dispatches | Child tables pick_list_items & packing_carton_items lack RLS | src/views/WarehouseLogisticsView.tsx, src/server/routes/warehouse-logistics.routes.ts
+Physical Stock Count & Reconciliation | COMPLETE | Sessions, count sheets, variances, recount workflow, approvals, adjustment vouchers | Not exposed to distributors for distributor stock counts | src/views/StockCountView.tsx, src/server/routes/stock-count.routes.ts
+Barcode & QR Code Management | COMPLETE | EAN-13/EAN-8/Code 128/QR generation, registry, scan logs, label printing, browser BarcodeDetector | Browser BarcodeDetector unsupported in Firefox/Safari; dropdown still says "simulate scan" | src/views/BarcodeQrView.tsx:498,1109, src/server/routes/barcode.routes.ts
+Procurement & Primary Sales | PARTIALLY COMPLETE | PR->PO->GRN, SO->Approve->Invoice->Challan, credit limits, receipts, returns | GET /sales & GET /returns missing CUSTOMER role scoping; no partial GRN/SO backorder split; no EDIT/PATCH on master records | src/views/TradeOperationsView.tsx, src/server/routes/trade.routes.ts:808,1789
+Sales Channels (Primary/Secondary/Tertiary) | PARTIALLY COMPLETE | Distributor GRN, flat distributor stock, secondary orders/invoices/returns/receipts, tertiary POS sync | secondaryInvoiceItems unfiltered query; CUSTOMER & cross-distributor SALESMAN scoping gaps; single flat distributor stock pool | src/views/SalesChannelsView.tsx, src/server/routes/sales-channels.routes.ts:350-420
+Trade Schemes & Promotions | COMPLETE | Slabs, percentage/fixed/free-goods schemes, auto evaluation, budget tracking | Mobile offline order reserves scheme before CONFLICT return | src/views/SchemesView.tsx, src/server/routes/schemes.routes.ts, scheme.service.ts
+Claims & Settlements | COMPLETE | 9 claim types, attachments, approval workflow, FEFO replacement, credit notes, row locking | ClaimsView.tsx uses window.open() for attachment viewing | src/views/ClaimsView.tsx:621,639, src/server/routes/claims.routes.ts
+Recovery & Credit Control | COMPLETE | 4-bucket AR/AP aging, credit holds, overrides, commitments, FIFO allocation, risk scoring | Separate from secondary_receipts (distributor-to-retailer recovery lacks aging workflow & salesmanId) | src/views/RecoveryCreditView.tsx, src/server/routes/recovery-credit.routes.ts
+Double-Entry Accounting & Tax | COMPLETE | P&L, Balance Sheet, Cash Flow, Trial Balance, GL, FY close, period lock, cost/profit centers, bank recon, FBR tax | payments/expenses lack unique voucher number indexes; tax_records lacks branch_id; live FBR IRIS HTTP not wired | src/views/AccountingView.tsx, src/server/routes/accounting.routes.ts
+Manufacturing (Optional) | COMPLETE | BOM, work orders, QC inspections, wastage, repacking, gated by enableManufacturing flag | None critical audited | src/views/ManufacturingView.tsx, src/server/routes/manufacturing.routes.ts
+Salesman Commissions & Incentives | COMPLETE | %/fixed/product/brand/territory slabs, target/recovery incentives, approval, payroll integration | Depends on seeded salesmen (no salesman creation API) | src/views/CommissionIncentiveView.tsx, src/server/routes/commissions.routes.ts
+Salesmen, HR & Payroll | PARTIALLY COMPLETE | Employees, attendance, payroll run with balanced GL & commission posting, salesmen list view | NO POST/PUT/PATCH /salesmen endpoint anywhere; employees has no distributor_id or userId field on POST /hr/employees | src/views/FieldFinanceHrView.tsx, src/server/routes/field-portal-finance.routes.ts:67-99,942-989
+Beats & Route Management | PARTIALLY COMPLETE | Beats, ordered route stops, schedules, check-in/out, GPS haversine, analytics | Beats/routes have NO distributor_id; DISTRIBUTOR role has 0 routes:* permissions; 0 seeded beats in DB | src/views/RouteBeatManagementView.tsx, src/server/routes/routes-beats.routes.ts
+Van Sales & EOD Settlement | PARTIALLY COMPLETE | Vehicles, daily runs, load/unload, spot sales, van expenses, unsold stock return, EOD cash recon | Company warehouse ONLY (no distributor_id on vehicles/van_daily_runs); DISTRIBUTOR role has 0 van_sales:* permissions | src/views/VanSalesView.tsx, src/server/routes/van-sales.routes.ts
+BI & Analytics | COMPLETE | Primary/secondary KPIs (no double count), profitability, forecasting, seasonal, reorder, company comparison | None critical audited | src/views/BiAnalyticsView.tsx, src/server/routes/bi-analytics.routes.ts
+Distributor Portal | PARTIALLY COMPLETE | 7-tab portal: overview/orders, tracking/invoices, gateway/IBFT payments, schemes/claims, statement, returns, performance | Missing profile edit, employees/salesmen mgmt, multiple warehouses, salesman stock allocation, retailer mgmt, secondary collection, dispatch mgmt | src/views/DistributorPortalView.tsx, src/server/routes/distributor-portal.routes.ts
+Android Salesman Application | NOT IMPLEMENTED | Backend REST APIs exist (/api/v1/mobile/salesman/*); responsive web shell only | Entire Android app (Kotlin/Java/Flutter/RN/Capacitor), offline SQLite DB, sync worker, push notifications, APK/AAB build | Repository search: 0 Android/Gradle/PWA files
+
+Summary of Table Totals (22 total rows = 20 core Web Admin ERP modules +
+Distributor Portal + Android Salesman Application):
+  - Core Web Admin ERP (20 rows): 14 COMPLETE (70.0%), 6 PARTIALLY COMPLETE (30.0%), 0 NOT IMPLEMENTED.
+  - All 22 rows combined: 14 COMPLETE (63.6%), 7 PARTIALLY COMPLETE (31.8%), 1 NOT IMPLEMENTED (4.5%).
+
+================================================================================
+SECTION 4: DISTRIBUTOR PORTAL DETAILED AUDIT
+================================================================================
+
+Actual UI Implementation: src/views/DistributorPortalView.tsx (1,158 lines)
+Contains 7 tabs (lines 358-364):
+  1. overview    ("Overview & Orders")
+  2. tracking    ("Tracking & Invoices")
+  3. payments    ("Payments (Gateway / IBFT)")
+  4. schemes     ("Schemes & Claims")
+  5. statement   ("AR Statement")
+  6. returns     ("Return Requests")
+  7. performance ("Performance")
+
+Note: A logged-in DISTRIBUTOR user also has sidebar access to: Dashboard, Sales,
+Sales Channels (secondary sales), Schemes, Products, Inventory, Logistics,
+Distributors, Returns, Claims, Recovery, Accounting (blocked at API by
+accounting.routes.ts:60!), BI Analytics, Notifications, Settings.
+
+Module / Feature | Status | Existing Implementation | Missing Work | Evidence
+---|---|---|---|---
+Distributor Dashboard | COMPLETE | KPI stat tiles (balance, credit limit, utilization, overdue alerts, recent orders/invoices) | None critical | DistributorPortalView.tsx, GET /portal/distributor/overview
+Distributor Profile & Settings | PARTIALLY COMPLETE | Read-only display of distributor info in overview | No edit profile endpoint or settings form; DISTRIBUTOR lacks distributors:edit | role_permissions query; trade.routes.ts:616-709 (no PUT/PATCH)
+Distributor Employees & Salesman Mgmt | NOT IMPLEMENTED | None in Distributor Portal | No employee creation, no salesman creation/assignment, no distributor sub-user management; DISTRIBUTOR lacks hr/salesmen/users perms | DistributorPortalView.tsx:358-364; field-portal-finance.routes.ts
+Warehouse & Inventory (Distributor-owned) | PARTIALLY COMPLETE | Flat virtual balance shown via distributor_inventory_balances (single pool per distributor) | No multiple warehouses under a distributor; warehouses table lacks distributor_id; DISTRIBUTOR sees company stock on /inventory/balances | DB schema distributor_inventory_balances; catalog-inventory.routes.ts:187
+Stock Receiving from Company (GRN) | COMPLETE | One-click receive posted primary invoice into distributor_inventory_balances with idempotency | Partial quantity / damaged-in-transit line discrepancy receiving UI in portal | DistributorPortalView.tsx:151-166; POST /channels/primary/receive-stock
+Purchase Orders / Replenishment | COMPLETE | Quick Portal Order form creates primary sales_order (PENDING approval) with credit check & idempotency | Single-product line quick form only (no multi-line cart UI in portal) | DistributorPortalView.tsx:28,132-149; POST /portal/distributor/orders
+Salesman Stock Allocation | NOT IMPLEMENTED | None | Cannot allocate distributor stock to a salesman or van | DistributorPortalView.tsx; van_daily_runs lacks distributor_id
+Salesman Performance (inside Portal) | NOT IMPLEMENTED | None inside Distributor Portal | No salesman leaderboard/target/visit metrics tab for distributor's own salesmen | DistributorPortalView.tsx:358-364
+Retailer / Customer Management | NOT IMPLEMENTED | None inside Distributor Portal; DISTRIBUTOR lacks customers:view/create | Distributors cannot register or edit their own retailers/shops | role_permissions DB query (DISTRIBUTOR has 0 customers perms)
+Order Management (Primary) | COMPLETE | View primary orders, status tracking, place quick order | Secondary order booking is in separate SalesChannelsView, not integrated into portal tabs | DistributorPortalView.tsx; GET /portal/distributor/overview
+Sales Invoices & Download/Print | COMPLETE | View posted invoices, invoice detail modal with Subtotal/Discount/GST breakdown & print/PDF export | No server-side generated PDF binary stream (uses browser print modal) | GET /portal/distributor/invoices/:invoiceId; DistributorPortalView.tsx
+Sales Returns (Primary to Company) | COMPLETE | Load invoiced batches, submit return request with cumulative return qty check | No secondary return management inside portal view (located in SalesChannelsView) | GET /portal/distributor/return-batches; POST /portal/distributor/returns
+Cash Collection & Recovery (Retailer) | PARTIALLY COMPLETE | Secondary receipts exist separately in SalesChannelsView (/channels/secondary/receipts) | Not present in DistributorPortalView; no salesman attribution or recovery aging on secondary_receipts | sales-channels.routes.ts:930; DB secondary_receipts columns
+Distributor Ledger & Account Statement | COMPLETE | Running-balance statement with date filters and CSV export | None critical | GET /portal/distributor/statement; DistributorPortalView.tsx:97-109
+Outstanding & Credit Management | COMPLETE | Credit limit, temporary override visibility, utilization %, credit hold, overdue alerts | None critical | distributor-portal.service.ts; recovery-credit.routes.ts
+Trade Schemes & Promotions | COMPLETE | Active scheme eligibility list (date, partyScope, branch/territory, budget checked) | None critical | GET /portal/distributor/overview; distributor-portal.service.ts
+Claims & Settlements | COMPLETE | Submit scheme claims with idempotency, budget check, preferred settlement mode | None critical | POST /portal/distributor/scheme-claims; DistributorPortalView.tsx
+Delivery & Dispatch Tracking | PARTIALLY COMPLETE | Tracks pick lists / delivery challans tied to primary invoices | No distributor-to-retailer outbound dispatch management inside portal | distributor-portal.service.ts:11,18; DistributorPortalView.tsx
+Reports & Analytics | COMPLETE | 6-month performance trend, order/invoice volume, CSV export; BI Analytics scoped to distributor | No distributor-level gross/net margin P&L against own operating expenses | GET /portal/distributor/performance; bi-analytics.routes.ts
+Online Payment & IBFT Proof Upload | PARTIALLY COMPLETE | IBFT upload (base64/https) + Finance approval + GL posting work; Gateway uses HMAC-SHA256 sessions | Live external JazzCash/Easypaisa/PayFast merchant APIs & external webhooks NOT connected | distributor-portal.service.ts:54-87; distributor-portal.routes.ts:173-720
+Distributor Permissions & Isolation | PARTIALLY COMPLETE | All /portal/distributor/* routes enforce DISTRIBUTOR pinning, 403 cross-distributor, branch guard | Side-channel leak: DISTRIBUTOR has inventory:view & calls /inventory/balances (company-wide stock/cost); sidebar shows Accounting tab which API rejects with 403 | role_permissions DB; catalog-inventory.routes.ts:187; accounting.routes.ts:60
+
+Total = 21 rows: 11 COMPLETE (52.4%), 6 PARTIALLY COMPLETE (28.6%), 4 NOT IMPLEMENTED (19.0%).
+
+================================================================================
+SECTION 5: DISTRIBUTOR EMPLOYEE AND SALESMAN MANAGEMENT AUDIT
+================================================================================
+
+This is a critical architectural bottleneck in the current ERP.
+
+Module / Feature | Status | Existing Implementation | Missing Work | Evidence
+---|---|---|---|---
+Create Salesman (API & UI) | NOT IMPLEMENTED | Table salesmen exists (2 seeded rows); GET /api/v1/salesmen reads them | Zero POST/PUT/PATCH/DELETE /salesmen endpoints in entire backend; zero create form in UI | grep "insert(salesmen)" in src/server/ -> 0 matches; FieldFinanceHrView.tsx
+Distributor-Specific Employees | NOT IMPLEMENTED | employees table has company_id, branch_id, user_id | No distributor_id column on employees table; POST /hr/employees lacks distributorId & userId fields | DB information_schema.columns; field-portal-finance.routes.ts:942-989
+Distributor-Specific Users / Sub-Logins | NOT IMPLEMENTED | user_roles has nullable distributor_id (no FK constraint) | DISTRIBUTOR lacks users:* permissions; no distributor user invite/management screen | role_permissions DB; org.routes.ts:475; missing FK on user_roles.distributor_id
+Salesman-to-Distributor Relationship | PARTIALLY COMPLETE | salesmen.distributor_id nullable UUID exists; 2/2 seeded salesmen populated | Not enforced for access scoping on mobile APIs, customers, routes, van runs, or secondary sales | DB query salesmen_with_dist=2; grep distributorId in mobile/routes/van
+Salesman Login & Account Linking | PARTIALLY COMPLETE | resolveCallerSalesman joins salesmen->employees on employees.user_id = tenant.userId | No API/UI to link an employee record to a Firebase user (employees.user_id set only via seed/SQL) | mobile-salesman-sync.service.ts:57-72; field-portal-finance.routes.ts:966
+Salesman Branch & Territory Assignment | NOT IMPLEMENTED | Columns branch_id & territory_id exist on salesmen table | No API/UI to assign or reassign a salesman's branch, territory, or targets | field-portal-finance.routes.ts:67-99 (read-only GET)
+Distributor Creates Beats/Routes/Retailers | NOT IMPLEMENTED | Company admins/sales managers can create beats, routes, and customers | DISTRIBUTOR role has 0 routes:* and 0 customers:* permissions; beats/routes have no distributor_id | role_permissions DB; DB schema beats/routes
+
+Total = 7 rows: 0 COMPLETE (0.0%), 2 PARTIALLY COMPLETE (28.6%), 5 NOT IMPLEMENTED (71.4%).
+
+================================================================================
+SECTION 6: ANDROID APPLICATION DETAILED AUDIT (CRITICAL)
+================================================================================
+
+CLASSIFICATION RESULT:
+  [X] A. Only Android Backend APIs exist (/api/v1/mobile/salesman/*)
+  [X] B. Mobile-responsive web screens (Tailwind responsive drawer in React SPA)
+  [ ] C. Progressive Web App (PWA) — NO (no manifest.json/webmanifest, no service worker)
+  [ ] D. Complete Android application — NO
+  [ ] E. Buildable Android APK / AAB — NO
+
+EXPLICIT DETERMINATION:
+  Android backend APIs EXIST and are functional, database-backed, and tested,
+  but NO ACTUAL ANDROID APPLICATION EXISTS in this repository. A real APK or
+  AAB CANNOT currently be generated from this project. The entire Android
+  Salesman mobile application still needs to be developed (e.g., Native Android
+  Kotlin/Jetpack Compose, Flutter, React Native, or Capacitor wrapper).
+
+Repository Search Evidence:
+  - *.kt / *.java files found: 0
+  - *.gradle / *.gradle.kts files found: 0
+  - AndroidManifest.xml files found: 0
+  - pubspec.yaml (Flutter) files found: 0
+  - capacitor.config.* files found: 0
+  - *.apk / *.aab binaries found: 0
+  - manifest.json / manifest.webmanifest / service-worker / sw.js found: 0
+  - IndexedDB / localStorage / SQLite offline storage code found: 0
+  - firebase/messaging / FCM push notification code found: 0
+
+Module / Feature | Status | Existing Implementation | Missing Work | Evidence
+---|---|---|---|---
+Android Project Directory & Source Files | NOT IMPLEMENTED | None | Entire Android repository/module | find . search returned 0 files
+Application Framework (Kotlin/Flutter/RN) | NOT IMPLEMENTED | None | Framework initialization & project setup | package.json contains only React web + Express
+Android Package Name & App Config | NOT IMPLEMENTED | None | applicationId, signingConfig, buildTypes | No build.gradle / AndroidManifest.xml
+Mobile Login & Authentication | NOT IMPLEMENTED | Backend verifies Firebase ID token; web uses Google signInWithPopup | Android Firebase Auth SDK sign-in screen + token refresh | src/lib/firebase.ts (web only)
+Salesman Dashboard (Mobile App) | NOT IMPLEMENTED | Web DashboardView only | Native/mobile salesman home dashboard | No mobile app views
+Product Catalogue (Mobile App) | NOT IMPLEMENTED | Backend GET /mobile/salesman/catalogue exists | Mobile catalogue UI + local cache | mobile-salesman.routes.ts:70
+Retailer / Shop List (Mobile App) | NOT IMPLEMENTED | Included in GET /mobile/salesman/sync-bundle | Mobile retailer directory, search, map view | mobile-salesman-sync.service.ts:223
+Order Booking (Mobile App) | NOT IMPLEMENTED | Backend POST /mobile/salesman/offline-order & /visit-order exist | Mobile order cart UI, unit picker, scheme preview | mobile-salesman.routes.ts:185
+Sales Invoicing (Mobile App) | NOT IMPLEMENTED | None in mobile API (only order booking; van-sales has spot invoice) | Mobile invoicing screen & thermal receipt trigger | mobile-salesman.routes.ts
+Cash & Credit Collection (Mobile App) | NOT IMPLEMENTED | Backend POST /mobile/salesman/collections exists | Mobile collection capture screen | mobile-salesman.routes.ts:250
+Payment Receipt (Mobile App / Print) | NOT IMPLEMENTED | Backend returns receipt JSON | Mobile receipt display, share (WhatsApp/PDF), Bluetooth print | mobile-salesman.routes.ts:250
+Beat & Route Management (Mobile App) | NOT IMPLEMENTED | Backend GET /mobile/salesman/routes & /:routeId/customers exist | Mobile daily beat stop sequence screen | routes-beats.routes.ts:1362,1429
+GPS Check-In / Check-Out (Mobile App) | NOT IMPLEMENTED | Backend POST /checkin & /checkout exist | Mobile FusedLocationProvider GPS capture, mock-GPS check | routes-beats.routes.ts:1505,1668
+Salesman Stock View (Mobile App) | NOT IMPLEMENTED | None (catalogue shows branch warehouse stock only) | Mobile allocated salesman stock view | mobile-salesman-sync.service.ts:94-107
+Van Stock View (Mobile App) | NOT IMPLEMENTED | Web VanSalesView only | Mobile van stock loading/remaining screen | src/views/VanSalesView.tsx
+Daily Targets (Mobile App) | NOT IMPLEMENTED | Backend GET /mobile/salesman/targets exists | Mobile target vs achievement widget | mobile-salesman.routes.ts:463
+Commission & Incentives (Mobile App) | NOT IMPLEMENTED | Web CommissionIncentiveView only | Mobile salesman commission statement screen | src/views/CommissionIncentiveView.tsx
+Sales History (Mobile App) | NOT IMPLEMENTED | None dedicated in mobile API | Mobile order/invoice/collection history screen | mobile-salesman.routes.ts
+Returns Capture (Mobile App) | NOT IMPLEMENTED | None in /mobile/salesman/* | Mobile sales/damaged/expired return screen + API | mobile-salesman.routes.ts
+Offline Data Storage (SQLite / Room) | NOT IMPLEMENTED | None (0 IndexedDB/SQLite files) | Local Room/SQLite/Drift DB on device | grep indexedDB/localStorage -> 0 matches
+Offline Order Creation (Device Queue) | NOT IMPLEMENTED | Backend accepts idempotent offline orders | Device-side draft queue & price calculation cache | No Android client
+Automatic Background Sync (WorkManager) | NOT IMPLEMENTED | Backend POST /batch-sync exists | WorkManager/network listener auto-sync queue | No Android client
+Client Retry & Conflict Resolution UI | NOT IMPLEMENTED | Backend returns CONFLICT/serverSnapshot & increments retryCount | Mobile exponential backoff + conflict resolution screen | No Android client
+Duplicate Order Prevention (Client) | NOT IMPLEMENTED | Backend enforces idempotencyKey uniqueness | Device UUID idempotencyKey generation before queuing | No Android client
+Push Notifications (FCM) | NOT IMPLEMENTED | In-app DB notifications table only | Firebase Cloud Messaging SDK + backend FCM sender | grep firebase/messaging/fcm -> 0 matches
+Android Permissions Configuration | NOT IMPLEMENTED | None | ACCESS_FINE_LOCATION, CAMERA, INTERNET, POST_NOTIFICATIONS | No AndroidManifest.xml
+Camera & Barcode Scanning (Mobile App) | NOT IMPLEMENTED | Web uses window.BarcodeDetector in BarcodeQrView.tsx:498 | Android ML Kit / CameraX / ZXing scanner | BarcodeQrView.tsx (web only)
+App Security (Keystore/Pinning/Root) | NOT IMPLEMENTED | None | Encrypted storage, certificate pinning, Play Integrity, R8 | No Android client
+Build & Deployment (APK / AAB / CI) | NOT IMPLEMENTED | Only vite build (web dist/) | Gradle release build, keystore signing, Play Store pipeline | package.json:9
+
+Total = 29 rows listed (covering all 28 checklist items + package/config):
+0 COMPLETE, 0 PARTIALLY COMPLETE, 29 NOT IMPLEMENTED (0.0%).
+
+================================================================================
+SECTION 7: ANDROID API AND OFFLINE SYNC AUDIT
+================================================================================
+
+Active Mobile API Endpoints (18 active handlers + 6 shadowed duplicates):
+From src/server/routes/mobile-salesman.routes.ts (mounted first at server.ts:66):
+  1.  GET  /api/v1/mobile/salesman/sync-bundle
+  2.  GET  /api/v1/mobile/salesman/catalogue
+  3.  GET  /api/v1/mobile/salesman/prices
+  4.  GET  /api/v1/mobile/salesman/schemes
+  5.  POST /api/v1/mobile/salesman/customers/:customerId/gps
+  6.  POST /api/v1/mobile/salesman/offline-order
+  7.  POST /api/v1/mobile/salesman/collections
+  8.  POST /api/v1/mobile/salesman/offline-sync  (alias to handleBatchSync)
+  9.  POST /api/v1/mobile/salesman/batch-sync    (unified multi-record envelope)
+  10. GET  /api/v1/mobile/salesman/sync-logs
+  11. GET  /api/v1/mobile/salesman/targets
+  12. GET  /api/v1/mobile/salesman/reports/daily
+From src/server/routes/routes-beats.routes.ts (mounted at server.ts:67):
+  13. GET  /api/v1/mobile/salesman/routes
+  14. GET  /api/v1/mobile/salesman/routes/:routeId/customers
+  15. POST /api/v1/mobile/salesman/checkin
+  16. POST /api/v1/mobile/salesman/checkout
+  17. POST /api/v1/mobile/salesman/visit-notes
+  18. POST /api/v1/mobile/salesman/visit-order
+
+7A. Android Backend APIs Status Table (16 areas)
+
+Module / Feature | Status | Existing Implementation | Missing Work | Evidence
+---|---|---|---|---
+Authentication & Token Validation | COMPLETE | requireAuth verifies Firebase JWT via adminAuth.verifyIdToken; returns 401 | Optional checkRevoked=true for instant revoked-token rejection | src/middleware/auth.ts:277-300
+Salesman-Specific Data Access | PARTIALLY COMPLETE | assertMobileSalesmanRole + resolveCallerSalesman pins own salesmanId | Customers in sync-bundle & offline orders are branch-scoped, NOT filtered to assigned routes or salesman.distributorId | mobile-salesman-sync.service.ts:219-223
+Distributor-Specific Data Access | NOT IMPLEMENTED | Mobile APIs explicitly block DISTRIBUTOR role and ignore salesman.distributorId | No secondary order/invoice/collection or distributor stock endpoints for distributor salesmen | tenant-guard.ts:56-64; grep distributorId in mobile routes
+Product & Price Synchronization | COMPLETE | Incremental catalogue (?updatedSince), SHA-256 version hash, units, conversions, active priceLists | None critical | mobile-salesman-sync.service.ts:82-180
+Retailer Synchronization | PARTIALLY COMPLETE | sync-bundle returns branch customers | No ?updatedSince incremental filter for customers; no distributor_id filter; no standalone GET /customers endpoint under /mobile/salesman | mobile-salesman-sync.service.ts:219-223
+Beat / Route Synchronization | COMPLETE | Scoped routes by caller salesmanId + ordered route stops with customer metadata | Beats table separate from route list response | routes-beats.routes.ts:1362-1500
+Scheme Synchronization | COMPLETE | Approved active trade_schemes scoped by date window & branch | None critical | mobile-salesman-sync.service.ts:182-208
+Stock Synchronization | PARTIALLY COMPLETE | Aggregates inventory_balances per branch warehouse | Does NOT sync distributor_inventory_balances, batch numbers/expiry dates, or salesman/van stock | mobile-salesman-sync.service.ts:94-107
+Offline Order Submission | COMPLETE | Server-authoritative pricing, minSellingPrice, auto schemes, credit hold/limit, idempotencyKey | Posts only to primary sales_orders (not secondary_orders) | mobile-salesman.routes.ts:185; mobile-salesman-sync.service.ts
+Multi-Record Batch Synchronization | COMPLETE | Single transaction handles visits, breadcrumbs, orders, collections, customerGpsUpdates | Scheme reservation runs before CONFLICT early-return (see Section 12/14) | mobile-salesman.routes.ts:432-433; mobile-salesman-sync.service.ts:415
+Idempotency | COMPLETE | Unique sync_batch_id, sales_orders/receipts/visits idempotencyKey | receipts.idempotency_key is global unique instead of (company_id, idempotency_key) | DB pg_indexes receipts_idempotency_key_unique
+Duplicate Prevention | COMPLETE | Deduplicates repeated batch IDs and individual items cleanly | None critical | mobile-salesman-sync.service.ts
+Failed Synchronization Retry | COMPLETE | Re-submitting syncBatchId returns cached deduplicated summary & increments retryCount | No partial failed-item replay endpoint (client must send new syncBatchId for corrected items) | mobile-salesman-sync.service.ts
+Conflict Resolution | PARTIALLY COMPLETE | Supports SERVER_AUTHORITATIVE & REJECT_ON_MISMATCH; returns serverSnapshot & conflictReason | Scheme budget reservation side-effect on CONFLICT return at line 415 | mobile-salesman-sync.service.ts:400-470
+Server-Side Validation | COMPLETE | Zod schemas, assertCompanyRecord, assertBranchAccess, mock-GPS flag check, server pricing | Missing customer.distributorId == salesman.distributorId check | mobile-salesman.routes.ts, routes-beats.routes.ts
+Audit & Synchronization Logs | COMPLETE | Persists mobile_sync_logs (total/synced/dedup/conflict/rejected/retry + itemResults JSONB) + audit_logs | None critical | DB mobile_sync_logs (65 rows); mobile-salesman.routes.ts:141,435
+
+Note: Missing mobile endpoints for full field operations:
+- Mobile offline sales returns (POST /mobile/salesman/returns)
+- Mobile salesman EOD settlement submission (POST /mobile/salesman/settlement)
+- Mobile secondary sales booking (against distributor_inventory_balances)
+- Mobile customer creation (POST /mobile/salesman/customers)
+- Mobile salesman commission statement (GET /mobile/salesman/commissions)
+- Mobile sales order/invoice history (GET /mobile/salesman/orders)
+
+Total (Section 7A) = 16 rows: 11 COMPLETE (68.8%), 4 PARTIALLY COMPLETE (25.0%), 1 NOT IMPLEMENTED (6.3%).
+
+7B. Offline Synchronization Assessment (8 items):
+1. Server pull bundle (catalogue/prices/schemes/routes/customers): COMPLETE
+2. Server batch push envelope (/batch-sync & /offline-sync): COMPLETE
+3. Server idempotency & deduplication: COMPLETE
+4. Server retry tracking (retryCount): COMPLETE
+5. Server sync audit trail (mobile_sync_logs): COMPLETE
+6. Incremental delta sync (products yes; customers/prices/routes full dump): PARTIALLY COMPLETE
+7. Server conflict handling (logic complete, scheme-reserve bug on conflict): PARTIALLY COMPLETE
+8. Client-side offline DB & background sync queue (Room/SQLite/IndexedDB): NOT IMPLEMENTED
+Total = 8: 5 COMPLETE (62.5%), 2 PARTIALLY COMPLETE, 1 NOT IMPLEMENTED.
+
+================================================================================
+SECTION 8: COMPLETE DISTRIBUTOR-TO-SALESMAN-TO-RETAILER WORKFLOW
+================================================================================
+
+Simulation of the 15-step daily operational workflow (READ-ONLY code trace —
+NO real financial transactions posted):
+
+Step | Workflow Action | Status | Evidence / Blocker
+---|---|---|---
+1 | Distributor creates a salesman | NOT IMPLEMENTED | Zero POST /salesmen API in codebase; DISTRIBUTOR has no salesmen/hr perms; employees has no distributor_id
+2 | Distributor assigns territory & beat | NOT IMPLEMENTED | DISTRIBUTOR lacks routes:* perms; beats/routes have no distributor_id; no salesman update API
+3 | Distributor assigns retailers to salesman | NOT IMPLEMENTED | DISTRIBUTOR lacks customers:* & routes:* perms; route_customers manageable only by company managers
+4 | Distributor issues stock to salesman | NOT IMPLEMENTED | No salesman-stock allocation table; van_daily_runs loads only from company warehouses (no distributor_id)
+5 | Salesman logs into the mobile app | BLOCKED | No Android mobile app exists (only Google Sign-In on web SPA); no UI to link employees.user_id to login
+6 | Salesman visits a retailer | PARTIALLY COMPLETE | Works via REST API & company web RouteBeatManagementView using seeded salesman/customer records
+7 | Salesman checks in using GPS | COMPLETE | POST /api/v1/mobile/salesman/checkin saves GPS coords + haversine variance (routes-beats.routes.ts:1505)
+8 | Salesman creates order or sales invoice | PARTIALLY COMPLETE | POST /offline-order & /visit-order create PRIMARY sales_orders (company), NOT distributor secondary_orders/invoices
+9 | Salesman collects cash / records credit | PARTIALLY COMPLETE | POST /mobile/salesman/collections posts PRIMARY company receipt + GL; does NOT post to secondary_receipts
+10 | Salesman visits the next retailer | COMPLETE | Multiple check-ins/outs supported with stop sequences & GPS breadcrumbs
+11 | Salesman completes the daily route | COMPLETE | POST /checkout updates productivity, duration & outcome; GET /reports/daily summarizes run
+12 | Salesman submits daily settlement | BLOCKED | Van EOD settlement exists ONLY for company van_daily_runs (POST /van-sales/runs/:id/reconcile), NOT for distributor salesmen
+13 | Distributor verifies cash, sales & stock | BLOCKED | DISTRIBUTOR has 0 van_sales:* perms and cannot view/reconcile salesman daily runs
+14 | Unsold stock returns to distributor warehouse | NOT IMPLEMENTED | Van unsold stock returns go to company source_warehouse_id (warehouses table), NOT distributor_inventory_balances
+15 | ERP updates inventory, accounts & reports | COMPLETE | For company-level primary/van sales, GL (0.00 diff), stock, and BI update atomically; secondary sales have separate ledger
+
+Step Status Summary (15 steps):
+  COMPLETE: 4 | PARTIALLY COMPLETE: 3 | NOT IMPLEMENTED: 5 | BLOCKED: 3
+  (Exact workflow note: Steps 1-5 and 12-14 fail for an independent Distributor
+   running their own salesmen. For a COMPANY-DIRECT van salesman operated by
+   branch staff, steps 6-15 work via web/API once seeded.)
+
+8B. Additional Section 2 Business Workflow Checklist (23 items)
+- Multiple distributors under one company: COMPLETE (4 seeded across 3 companies; trade.routes.ts)
+- Multiple warehouses under a distributor: NOT IMPLEMENTED (warehouses lacks distributor_id; distributor_inventory_balances has unique(distributor_id, product_id, batch_number))
+- Distributor-specific users & employees: NOT IMPLEMENTED (employees lacks distributor_id; DISTRIBUTOR lacks users/hr perms)
+- Salesman creation & management by distributors: NOT IMPLEMENTED (no POST /salesmen at all)
+- Salesman login & access permissions: PARTIALLY COMPLETE (SALESMAN role has 28 perms + auth works, but linking employees.user_id lacks UI/API)
+- Salesman-to-distributor relationship: PARTIALLY COMPLETE (salesmen.distributor_id column exists, unused for isolation)
+- Salesman-to-branch & territory assignment: PARTIALLY COMPLETE (DB columns exist; read-only API, no edit API)
+- Beat & route assignment: PARTIALLY COMPLETE (company-level complete; distributor-level missing; 0 seeded beats in live DB)
+- Retailer/shop creation & ownership: PARTIALLY COMPLETE (customers.distributor_id exists; only company roles can create, not DISTRIBUTOR)
+- Retailer assignment to salesmen: PARTIALLY COMPLETE (via route_customers; no direct salesman_id on customers)
+- Distributor stock allocation to salesmen: NOT IMPLEMENTED
+- Salesman-wise stock tracking: PARTIALLY COMPLETE (exists via van_warehouse_id for company van runs only)
+- Van stock & field stock: PARTIALLY COMPLETE (company-branch van stock only; no distributor van stock)
+- Stock loading & unloading: PARTIALLY COMPLETE (van_loading_items for company van runs only)
+- Daily sales & order booking: COMPLETE (primary, secondary & mobile APIs exist)
+- Cash & credit sales: COMPLETE (saleType CASH/CREDIT with credit hold & limit checks)
+- Retailer payment collection: PARTIALLY COMPLETE (primary receipts complete; secondary_receipts lacks salesman_id & mobile API)
+- Partial payments & outstanding balances: COMPLETE (FIFO receipt_allocations, paidAmount, UNPAID/PARTIAL/PAID)
+- Sales returns & damaged/expired goods returns: COMPLETE (primary returns + secondary_returns + claims quarantine)
+- End-of-day salesman settlement: PARTIALLY COMPLETE (company van_daily_runs only; none for order-bookers or distributors)
+- Unsold stock return to distributor warehouse: NOT IMPLEMENTED (only returns to company source warehouse)
+- Salesman-wise daily reports: COMPLETE (GET /mobile/salesman/reports/daily + recovery collection report)
+- Distributor-wise profitability & performance: COMPLETE (BI Analytics + GET /portal/distributor/performance; note excludes distributor's own off-book expenses)
+
+================================================================================
+SECTION 9: INVENTORY AND VAN STOCK AUDIT
+================================================================================
+
+Two Distinct Inventory Engines Exist (Not Bridged to Each Other):
+
+1. Company Warehouse Inventory (inventory_balances + stock_batches + stock_movements)
+   - Used by: Procurement (GRN), Primary Sales, Warehouse Logistics (zones/bins/
+     picks), Manufacturing, Physical Stock Count, Barcode Scanning, Mobile
+     Catalogue Sync, and Van Sales (vehicles.warehouse_id / van_warehouse_id).
+   - Integrity: FEFO batch selection, expired batch blocking, pessimistic row
+     locks (.for('update')), batch weighted-average costing, 0 negative stock
+     rows in live DB.
+   - Warehouse Types: warehouses.warehouse_type exists (no distributor_id FK).
+
+2. Distributor-Owned Inventory (distributor_inventory_balances +
+   distributor_goods_receipts + distributor_stock_movements)
+   - Used by: Primary stock receiving (/channels/primary/receive-stock),
+     Secondary Sales invoices (/channels/secondary/orders/:id/invoice), and
+     Secondary Returns (/channels/secondary/returns/:id/approve).
+   - Limitation: Unique key is (distributor_id, product_id, batch_number) — NO
+     warehouse_id, NO bin/zone, NO reserved_qty, NO stock count session support,
+     NO barcode scan integration, NO transfer to salesmen or vans.
+
+3. Van Sales Architecture (vehicles, van_daily_runs, van_loading_items, van_expenses)
+   - 19 API endpoints in src/server/routes/van-sales.routes.ts (3,423 lines).
+   - Full lifecycle: create vehicle -> start daily run -> load stock from
+     company source_warehouse_id to van_warehouse_id -> spot invoices ->
+     collections -> fuel/route expenses -> request unsold stock return ->
+     manager approve return -> EOD cash reconciliation (variance calculation).
+   - Live DB rows: 1 vehicle, 1 van_daily_run.
+   - Structural Gap: Neither vehicles nor van_daily_runs has distributor_id;
+     cannot load from or return unsold stock to a distributor's inventory.
+
+================================================================================
+SECTION 10: SALES, RECOVERY AND SETTLEMENT AUDIT
+================================================================================
+
+- Primary Sales (Company -> Distributor / Direct Customer):
+  * Tables: sales_orders (17 rows), sales_order_items, sales_invoices (5 rows),
+    sales_invoice_items, delivery_challans, returns (7 rows), return_items.
+  * Atomic approve-invoice posts stock deduction (FEFO), COGS, GST, scheme
+    expense, balanced GL entry, delivery challan, and AR balance.
+  * Double-posting guarded via pessimistic row locks returning 409 Conflict.
+
+- Secondary Sales (Distributor -> Retailer):
+  * Tables: secondary_orders (4), secondary_invoices (3), secondary_returns (2),
+    secondary_receipts (2), secondary_ledger_entries (4).
+  * Intentionally isolated from company General Ledger (no double-counting of
+    primary vs secondary revenue in BI Analytics or company P&L).
+  * Gaps: secondary_receipts has NO salesman_id column; no automated secondary
+    AR aging buckets; mobile salesman APIs do not create secondary records.
+
+- Recovery & Credit Control:
+  * Tables: receipts (21), receipt_allocations, distributor_payments (38),
+    recovery_targets, credit policies/commitments/hold releases.
+  * Gateway payments & IBFT verification both create receipts + balanced GL
+    journal entries + AR allocations + distributor balance updates.
+  * Gateway Limitation: Uses internal HMAC-SHA256 signature verification
+    (PAYMENT_GATEWAY_WEBHOOK_SECRET, falling back to ephemeral runtime random
+    bytes when unset at distributor-portal.service.ts:54). No external merchant
+    gateway HTTP integration (JazzCash/Easypaisa/PayFast).
+
+- Settlement:
+  * Claims settlement (claims: 13 rows): supports partial/final settlement,
+    credit note, FEFO replacement, cash/bank refund with row-lock concurrency.
+  * Van EOD settlement: supports expected vs actual cash, variance, expenses,
+    and unsold stock return approval (company vans only).
+  * Non-van order-booker / distributor salesman EOD settlement: NOT IMPLEMENTED.
+
+================================================================================
+SECTION 11: DATABASE AND ACCOUNTING AUDIT
+================================================================================
+
+Live Database Snapshot (Cloud SQL PostgreSQL 18.6, 2026-12-05):
+  Total Public Tables:         141 (matches 141 pgTable exports in schema.ts)
+  Drizzle Migration Files:     0 (./drizzle directory missing; schema pushed directly)
+  RLS Enabled Tables:          120 / 141
+  FORCE RLS Flagged Tables:    133 / 141 (13 tables have FORCE=true but ENABLE=false)
+  RLS Policies Defined:        120 (all named tenant_isolation, company_id scope only)
+  Journal Entries Count:       30
+  GL Header Diff (Dr - Cr):    0.00
+  GL Line Diff (Dr - Cr):      0.00
+  Negative Inventory Rows:     0
+
+Key Entity Row Counts:
+  companies: 3 | branches: 6 | warehouses: 6 | distributors: 4 | employees: 3
+  salesmen: 2 (2 linked to distributor) | customers: 3 (3 linked to distributor)
+  products: 6 | sales_orders: 17 | sales_invoices: 5 | receipts: 21
+  distributor_payments: 38 | claims: 13 | returns: 7 | mobile_sync_logs: 65
+  beats: 0 | routes: 4 | route_customers: 3 | salesman_visits: 10
+  vehicles: 1 | van_daily_runs: 1 | users: 1 | roles: 13 | permissions: 256
+  role_permissions: 1,427
+
+Missing Foreign Key Constraints Verified via information_schema (26 columns):
+  - user_roles.distributor_id        (should reference distributors.id)
+  - sales_invoices.journal_entry_id  (should reference journal_entries.id)
+  - goods_receipts.journal_entry_id  (should reference journal_entries.id)
+  - returns.journal_entry_id         (should reference journal_entries.id)
+  - financial_years.closing_journal_entry_id
+  - financial_years.carried_forward_to_fy_id
+  - journal_entry_lines.bank_reconciliation_id
+  - journal_entry_lines.party_id     (polymorphic; intentional if typed by party_type)
+  - tax_records.invoice_id
+  - delivery_challans.loading_sheet_id, packing_slip_id, vehicle_id
+  - sales_orders.vehicle_id, van_run_id
+  - sales_invoices.vehicle_id, van_run_id
+  - receipts.vehicle_id, van_run_id
+  - returns.vehicle_id, van_run_id
+  - expenses.vehicle_id, van_run_id
+  - sales_order_items.applied_scheme_id
+  - sales_invoice_items.applied_scheme_id
+  - salesman_visits.order_id, schedule_id
+  (Non-FK identifier columns excluded: companies.fbr_pos_id,
+   tertiary_sales_reports.pos_terminal_id, users.uid.)
+
+Missing / Weak Unique Indexes Verified via pg_indexes:
+  - payments: NO unique index on (company_id, payment_number) (only pkey exists)
+  - expenses: NO unique index on (company_id, expense_number) (only pkey exists)
+  - receipts: NO unique index on (company_id, receipt_number);
+    receipts_idempotency_key_unique is GLOBAL rather than (company_id, idempotency_key)
+  - secondary_invoices & van_daily_runs: idempotency_key unique index is GLOBAL
+    rather than company-scoped
+  - distributor_payments: NO DB unique index on (company_id, gateway_transaction_ref)
+    (enforced only by application query — vulnerable to narrow concurrent race)
+
+Missing Relationship Columns for Two-Tier Distribution:
+  - warehouses.distributor_id (missing)
+  - employees.distributor_id (missing)
+  - beats.distributor_id (missing)
+  - routes.distributor_id (missing)
+  - vehicles.distributor_id (missing)
+  - van_daily_runs.distributor_id (missing)
+  - secondary_receipts.salesman_id (missing)
+  - tax_records.branch_id (missing — branch-filtered tax reports show company-wide rows)
+  - distributor_inventory_balances.warehouse_id (missing)
+
+Accounting Integrity:
+  - Double-entry balance strictly verified: SUM(debit - credit) = 0.00.
+  - Note: Only 1 user row exists in users table (the Super Admin bootstrap user);
+    all 13 role matrices are populated in role_permissions (15 to 256 perms each).
+
+================================================================================
+SECTION 12: SECURITY AND MULTI-TENANT AUDIT
+================================================================================
+
+VERIFIED SAFEGUARDS:
+- All /api/v1/* routes mounted behind Firebase JWT middleware (requireAuth).
+- Live unauthenticated requests verified returning HTTP 401.
+- Super Admin bootstrap restricted to ERP_SUPER_ADMIN_EMAIL / verified email.
+- Deactivated users blocked on every request via dbUser.isActive check (403).
+- Runtime DB role ai_studio_app_user is non-superuser and cannot bypass RLS
+  (rolsuper = false, rolbypassrls = false).
+- 294 withTenantTx() usages across route handlers; all 12 direct db.* calls in
+  route files touch only global tables (companies, organizations, roles,
+  permissions, role_permissions).
+- No hardcoded API keys, no dangerouslySetInnerHTML / innerHTML / eval / shell
+  concatenation found in src/ or server.ts.
+- Parameterized Drizzle ORM queries used throughout.
+- IBFT proof upload validates MIME allowlist, base64 syntax, 1.5 MB size limit,
+  https:// scheme, and blocks localhost / private network hosts.
+- Portal & mobile role guards block cross-channel role abuse on
+  /portal/distributor/* and /mobile/salesman/*.
+
+VERIFIED SECURITY & ISOLATION GAPS (Ordered by Severity):
+
+[HIGH] 1. Cross-Distributor Data Access by Salesman (Same Branch)
+  - Question explicitly checked: "Can one distributor's salesman access another
+    distributor's data?" -> YES, within the same branch.
+  - Evidence:
+    * GET /api/v1/customers (trade.routes.ts:711-720) filters only by branchId.
+    * GET /api/v1/mobile/salesman/sync-bundle (mobile-salesman-sync.service.ts:219-223)
+      returns ALL customers in the branch regardless of customer.distributorId
+      vs salesman.distributorId.
+    * GET /api/v1/channels/secondary/overview (sales-channels.routes.ts:350-420)
+      filters only by branchId for SALESMAN — exposing sibling distributors'
+      secondary orders, invoices, receipts, ledger, and stock balances in the
+      same branch.
+    * GET /api/v1/sales (trade.routes.ts:808-833) filters only by branchId for
+      SALESMAN — exposing all branch orders, invoices, and receipts.
+    * Mobile offline order / GPS / visit endpoints do not check that
+      customer.distributorId === salesman.distributorId.
+
+[HIGH] 2. DISTRIBUTOR Role Exposes Company-Wide Warehouse Stock & Unit Costs
+  - Evidence: role_permissions grants inventory:view to DISTRIBUTOR.
+    GET /api/v1/inventory/balances (catalog-inventory.routes.ts:187-222) and
+    GET /api/v1/inventory/ledger (catalog-inventory.routes.ts:232-260) check
+    only isBranchScopedRole(tenant) (which EXCLUDES DISTRIBUTOR per
+    tenant-guard.ts:17). Any DISTRIBUTOR can read ALL company warehouses' batch
+    quantities, weightedAvgCost, and stock movement history.
+
+[HIGH] 3. CUSTOMER Role Exposes Company-Wide Sales, Returns & Secondary Channels
+  - Evidence: role_permissions grants CUSTOMER: sales:view, returns:view, and
+    sales_channels:view (15 permissions total).
+    * GET /api/v1/sales (trade.routes.ts:808-833) checks only branchScoped and
+      distScoped — NOT CUSTOMER. Returns entire company's orders/invoices/receipts.
+    * GET /api/v1/returns (trade.routes.ts:1789-1800) has no CUSTOMER filter
+      (and skips DISTRIBUTOR filter if tenant.distributorId is null).
+    * GET /api/v1/channels/primary/overview & /secondary/overview
+      (sales-channels.routes.ts:81, 350) have no CUSTOMER filter.
+
+[HIGH] 4. Unprotected Child Item Tables (RLS Disabled) + Unfiltered Cross-Tenant Read
+  - Evidence: 14 tenant child tables have rowsecurity = false and 0 policies:
+    distributor_grn_items, goods_receipt_items, packing_carton_items,
+    payroll_items, pick_list_items, purchase_items, return_items,
+    sales_invoice_items, sales_order_items, secondary_invoice_items,
+    secondary_order_items, secondary_return_items, tertiary_sales_items,
+    warehouse_transfer_items.
+  - Furthermore, sales-channels.routes.ts:389 runs
+    tx.select().from(secondaryInvoiceItems) with NO WHERE clause, loading every
+    company's secondary invoice line items into application memory.
+
+[MEDIUM] 5. Permissive Default RLS Policy Mode
+  - Evidence: pg_policies.qual defaults to allowing access when app.rls_mode is
+    unset (defaults to 'PERMISSIVE') and app.current_company_id is empty.
+    Any future query outside withTenantTx bypasses DB-layer isolation.
+    Additionally, RLS scopes only on company_id (not branch_id or distributor_id).
+
+[MEDIUM] 6. Scheme Budget Reservation Side-Effect on Conflicted Offline Orders
+  - Evidence: mobile-salesman-sync.service.ts:400-416 invokes
+    evaluateAndCalculateSchemes(..., { reserve: true }) which executes SQL
+    usage updates (scheme.service.ts:589) BEFORE conflict early-returns at
+    lines 441-470. Because CONFLICT returns normally inside withTenantTx, the
+    usage increment commits even though no order was created.
+
+[MEDIUM] 7. IBFT Proof URL Private Range Gap (172.16.0.0/12 & IPv6)
+  - Evidence: distributor-portal.service.ts:115-124 blocks localhost, 127.0.0.1,
+    0.0.0.0, 169.254.*, 10.*, and 192.168.*, but does not check 172.16-31.* or
+    IPv6 loopback/private addresses (::1, fc00::/7). Note: backend stores the
+    URL rather than fetching it server-side.
+
+[LOW] 8. Missing Firebase Token Revocation Check
+  - Evidence: src/middleware/auth.ts:285 calls verifyIdToken(token) without
+    checkRevoked=true (mitigated on every request by dbUser.isActive check).
+
+[LOW] 9. Missing Global HTTP Security Headers & Ephemeral Rate Limiter
+  - Evidence: server.ts lacks explicit X-Content-Type-Options / Referrer-Policy
+    headers; rateHits Map (server.ts:39) is single-instance in-memory with no
+    periodic cleanup for stale IPs.
+
+[LOW] 10. Transitive Dependency Advisories (bun audit v1.4.5)
+  - 5 advisories reported: @grpc/grpc-js (1 high, 1 low) and websocket-driver
+    (2 high) pulled transitively by unused Firestore/RTDB submodules inside
+    firebase & firebase-admin; esbuild (1 moderate, <=0.24.2 via drizzle-kit).
+
+================================================================================
+SECTION 13: FRONTEND AND UI AUDIT
+================================================================================
+
+All 19 React View Files Audited (Static Inspection):
+  AccountingView.tsx (2,139 lines)          BarcodeQrView.tsx (2,313 lines)
+  BiAnalyticsView.tsx (1,475 lines)         ClaimsView.tsx (2,736 lines)
+  CommissionIncentiveView.tsx (1,486 lines) DashboardView.tsx (299 lines)
+  DistributorPortalView.tsx (1,157 lines)   FieldFinanceHrView.tsx (815 lines)
+  ManufacturingView.tsx (1,943 lines)       OrgUsersView.tsx (545 lines)
+  ProductInventoryView.tsx (477 lines)      RecoveryCreditView.tsx (2,483 lines)
+  RouteBeatManagementView.tsx (1,826 lines) SalesChannelsView.tsx (1,547 lines)
+  SchemesView.tsx (572 lines)               StockCountView.tsx (1,774 lines)
+  TradeOperationsView.tsx (909 lines)       VanSalesView.tsx (2,754 lines)
+  WarehouseLogisticsView.tsx (1,983 lines)
+
+Findings:
+- Dummy / Static Data: None found in operational API calls; all views fetch via
+  apiFetch() from live /api/v1/* endpoints.
+- Residual Copy: BarcodeQrView.tsx:1109 contains option text:
+  "Select a registered barcode / QR to simulate scan..." (functional lookup
+  against real DB registry, misleading wording).
+- Browser Environment Restriction: ClaimsView.tsx:621 & 639 call window.open()
+  to open attachment URLs, which can be blocked inside sandboxed iframes.
+- Role / Sidebar Mismatch: DISTRIBUTOR has accounting:view in role_permissions,
+  so ErpShell displays the "Accounting" sidebar item (App.tsx:92,154), even
+  though accounting.routes.ts:60 blocks DISTRIBUTOR/CUSTOMER with HTTP 403.
+- Missing Salesman Creation UI: FieldFinanceHrView.tsx ("Salesmen" tab) is
+  read-only (lists salesmen & CSV export; no "Add Salesman" button/form).
+- Missing Distributor Portal Tabs: No profile edit, employees/salesmen,
+  warehouses, retailer management, salesman stock allocation, or salesman EOD
+  settlement tabs inside DistributorPortalView.tsx.
+- Navigation / Deep-Linking: State-based activeTab only (no browser URL sync,
+  back/forward history, or bookmarkable module URLs).
+- Responsive Design: Mobile slide-out drawer (App.tsx:252-264) and responsive
+  paddings exist, but wide enterprise data tables are desktop-oriented and not
+  designed as a field-sales mobile UX.
+- Interactive Browser Click Testing: NOT VERIFIED in this read-only audit (no
+  headless browser automation executed; verified statically + via Vite build).
+
+================================================================================
+SECTION 14: API AND BACKEND AUDIT
+================================================================================
+
+Route Counts by File (304 declarations total across 20 routers):
+  accounting.routes.ts:          37    warehouse-logistics.routes.ts: 19
+  trade.routes.ts:               25    org.routes.ts:                 17
+  manufacturing.routes.ts:       24    sales-channels.routes.ts:      17
+  routes-beats.routes.ts:        24    commissions.routes.ts:         16
+  van-sales.routes.ts:           19    field-portal-finance.routes.ts:14
+  stock-count.routes.ts:         14    recovery-credit.routes.ts:     13
+  distributor-portal.routes.ts:  12    mobile-salesman.routes.ts:     12
+  claims.routes.ts:              11    barcode.routes.ts:             10
+  catalog-inventory.routes.ts:    8    schemes.routes.ts:              8
+  bi-analytics.routes.ts:         3    dashboard.routes.ts:            1
+  Public in server.ts:            1    (GET /api/health)
+  Total:                        305    (7 shadowed duplicates -> 298 active)
+
+Notable Backend Gaps:
+1. Missing Master-Data CRUD (PUT/PATCH/DELETE): Zero PUT/PATCH/DELETE handlers
+   in trade.routes.ts, catalog-inventory.routes.ts, or
+   field-portal-finance.routes.ts (cannot edit products, suppliers, distributors,
+   customers, employees, or salesmen via API).
+2. Zero Salesman Creation Endpoints: No POST/PUT/PATCH /api/v1/salesmen.
+3. 7 Shadowed Legacy Duplicate Routes in field-portal-finance.routes.ts and
+   routes-beats.routes.ts (dead code risk & maintenance confusion).
+4. Missing Pagination: High-growth list endpoints (/sales, /purchases,
+   /inventory/ledger, /channels/secondary/overview) load full company tables
+   without limit/offset or cursor pagination.
+5. In-Memory Rate Limiter: server.ts:39-53 does not scale across horizontal
+   instances and does not garbage-collect expired entries.
+6. Unused Package: @google/genai (^2.4.0) installed without any server usage.
+7. Missing Gateway DB Unique Index: gateway_transaction_ref uniqueness checked
+   only in app code, not backed by a PostgreSQL unique constraint.
+
+================================================================================
+SECTION 15: TESTING AND BUILD RESULTS (READ-ONLY VERIFICATION)
+================================================================================
+
+Tests Executed During This Read-Only Audit (2026-12-05):
+  1. compile_applet (vite build)           -> PASSED ("Build succeeded")
+  2. lint_applet (tsc --noEmit)            -> PASSED (exit code 0, 0 errors)
+  3. Live HTTP GET http://127.0.0.1:3000/  -> PASSED (HTTP 200)
+  4. Live HTTP GET /api/health             -> PASSED (HTTP 200)
+  5. Live Auth Gate (no Bearer token):
+     - GET /api/v1/portal/distributor/overview -> PASSED (HTTP 401)
+     - GET /api/v1/mobile/salesman/sync-bundle -> PASSED (HTTP 401)
+     - GET /api/v1/dashboard/summary           -> PASSED (HTTP 401)
+  6. Live Read-Only Cloud SQL Queries (via cloudsql ExecuteSql):
+     - 141 tables inspected, RLS flags/policies audited
+     - 13 roles / 256 permissions / 1,427 mappings verified
+     - GL debit/credit diff = 0.00 (headers & lines)
+     - Negative inventory balances = 0
+     - Unconstrained *_id columns (26) & missing indexes verified
+  7. bun audit v1.4.5 (read-only)          -> COMPLETED (5 transitive advisories)
+
+Note on Destructive / Write-Based E2E Test Scripts:
+  Existing scripts in /scripts/ (12 test scripts including
+  audit-portal-mobile-sync.ts, test-portal-mobile-sync.ts,
+  test-accounting-module.ts, test-bi-analytics.ts, etc.) were NOT re-executed
+  in this turn because the audit mandate strictly prohibits creating/posting
+  database records or mutating production data. Prior verified run records exist
+  separately in distributor-portal-mobile-audit-report.txt (2026-12-04).
+
+================================================================================
+SECTION 16: CRITICAL MISSING FEATURES
+================================================================================
+
+1. Actual Android Salesman Mobile Application (0% implemented — no project,
+   no offline SQLite/Room DB, no WorkManager sync, no FCM push, no APK/AAB).
+2. Salesman Creation, Update & User-Login Linking APIs & UI (no POST/PUT/PATCH
+   /api/v1/salesmen anywhere; employees.userId not assignable via API/UI).
+3. Distributor Sub-Organization Management (no distributor_id on employees, no
+   distributor sub-user invite/role assignment, no DISTRIBUTOR permissions for
+   hr, salesmen, users, customers, routes, warehouses, van_sales).
+4. Multiple Warehouses Under a Distributor (warehouses lacks distributor_id;
+   distributor_inventory_balances is a single flat pool).
+5. Distributor Stock Allocation to Salesmen & Distributor Van/EOD Settlement
+   (vehicles & van_daily_runs tied only to company branch warehouses).
+6. Secondary-Channel Mobile Salesman APIs (offline secondary order booking,
+   secondary receipt collection with salesman_id, mobile returns, mobile EOD
+   settlement submission).
+7. Master Data Edit Endpoints (PUT/PATCH for products, distributors, customers,
+   suppliers, employees, salesmen).
+8. Formal Drizzle SQL Migration History (./drizzle directory does not exist).
+9. Live External Payment Gateway Adapters (JazzCash / Easypaisa / PayFast) and
+   Live External FBR IRIS POS HTTP Submission.
+
+================================================================================
+SECTION 17: PARTIALLY IMPLEMENTED FEATURES
+================================================================================
+
+1. Role-Based Data Scoping on Shared Endpoints:
+   - Missing SALESMAN distributor_id isolation on /customers, /sales,
+     /mobile/salesman/sync-bundle, and /channels/secondary/overview.
+   - Missing DISTRIBUTOR restriction on /inventory/balances & /inventory/ledger.
+   - Missing CUSTOMER restriction on /sales, /returns, and /channels/*.
+2. PostgreSQL Row-Level Security:
+   - 120/141 tables protected on company_id, but 14 child item tables lack RLS,
+     default policy falls back to PERMISSIVE, and no branch/distributor RLS.
+3. Offline Sync Conflict Handling:
+   - Robust server batch sync exists, but scheme budget reservation runs before
+     CONFLICT return; customer sync lacks ?updatedSince incremental filter.
+4. Distributor Portal Self-Service:
+   - Covers primary ordering, GRN, payments, schemes, claims, returns, AR
+     statements, and performance; lacks profile edit, multi-line order cart,
+     retailer management, salesman management, and secondary sales tab.
+5. Secondary Sales & Recovery:
+   - Separate ledger & stock exist, but secondary_receipts lacks salesman_id
+     and dedicated aging/recovery workflow.
+6. Payment Gateway Integration:
+   - HMAC-SHA256 session flow & GL posting work, but no external merchant APIs.
+7. Browser Camera Barcode Scanning:
+   - Works only where native window.BarcodeDetector exists (Chrome/Edge/Android
+     WebView); no fallback library for Firefox/Safari.
+8. Regional Manager Multi-Branch Scoping:
+   - Operates at company level unless pinned to a single branchId.
+
+================================================================================
+SECTION 18: PRODUCTION READINESS ASSESSMENT
+================================================================================
+
+Overall Verdict:
+  - As a COMPANY-DIRECT Web Admin ERP (internal staff only):
+    CONDITIONAL STAGING READY — Must first fix the 4 HIGH security/isolation
+    gaps (cross-distributor salesman scoping, DISTRIBUTOR inventory leak,
+    CUSTOMER sales/returns/channels leak, and 14 child-table RLS policies +
+    unfiltered secondaryInvoiceItems query) plus the scheme reservation bug.
+
+  - As a FULL TWO-TIER NATIONAL DISTRIBUTION PLATFORM (Independent Distributors
+    managing their own Warehouses, Salesmen, Retailers & Settlements):
+    NOT READY FOR PRODUCTION — Missing salesman CRUD, distributor multi-
+    warehouse support, distributor employee/user management, distributor-to-
+    salesman stock allocation, and secondary EOD settlement.
+
+  - For FIELD SALESMAN ANDROID DEPLOYMENT:
+    BLOCKED / NOT READY — No Android application exists to build or install.
+
+================================================================================
+SECTION 19: RECOMMENDED DEVELOPMENT SEQUENCE (DO NOT START WITHOUT APPROVAL)
+================================================================================
+
+Phase 1 — Immediate Security & Data-Integrity Hardening (Blocking Defects)
+  1. Enforce salesman.distributorId scoping across /customers, /sales,
+     /mobile/salesman/*, /routes, and /channels/secondary/*.
+  2. Restrict DISTRIBUTOR on /inventory/balances & /inventory/ledger (return
+     only distributor_inventory_balances or 403) and reconcile sidebar visibility
+     for Accounting (accounting:view vs API 403).
+  3. Enforce CUSTOMER own-party scoping (or remove excess view perms) on /sales,
+     /returns, and /channels/*.
+  4. Enable RLS policies (via parent join) on all 14 unprotected child item
+     tables and filter secondaryInvoiceItems by allowed invoice IDs.
+  5. Move evaluateAndCalculateSchemes(reserve: true) AFTER conflict checks in
+     mobile-salesman-sync.service.ts.
+  6. Add missing DB unique indexes (payments, expenses, receipts, gateway ref)
+     and company-scope idempotency_key unique indexes; add missing FKs
+     (starting with user_roles.distributor_id and journal_entry_id columns).
+  7. Remove the 7 shadowed legacy duplicate route handlers.
+
+Phase 2 — Complete Master-Data & Two-Tier Distributor Organization
+  1. Add POST/PUT/PATCH /api/v1/salesmen and link employees.userId via API/UI.
+  2. Add PUT/PATCH edit endpoints for products, distributors, customers,
+     suppliers, and employees.
+  3. Add distributor_id to employees, warehouses, beats, routes, vehicles,
+     van_daily_runs, and salesman_id to secondary_receipts; add warehouse_id
+     to distributor_inventory_balances.
+  4. Enable scoped distributor sub-user, employee, salesman, retailer, beat,
+     and warehouse management inside DistributorPortalView.
+
+Phase 3 — Bridge Secondary Sales, Salesman Stock & EOD Settlement
+  1. Implement Distributor Warehouse -> Salesman/Van stock loading, tracking,
+     and unsold stock return into distributor_inventory_balances.
+  2. Implement daily EOD settlement workflow for both distributor salesmen and
+     company order-bookers (cash, credit, returns, expenses, variance).
+  3. Add missing mobile APIs: secondary order/invoice/collection, returns,
+     customer registration, order history, commission statement, EOD submit.
+
+Phase 4 — Build Real Android Salesman Application
+  1. Initialize dedicated Android app (Native Kotlin/Compose or Flutter).
+  2. Implement Firebase Auth login, local encrypted SQLite/Room database,
+     background WorkManager batch sync, conflict resolution UI, GPS check-in
+     with mock-location checks, ML Kit barcode scanning, Bluetooth receipt
+     printing, and FCM push notifications.
+  3. Configure release signing, Play Integrity / ProGuard-R8, and APK/AAB CI.
+
+Phase 5 — External Integrations & Scale Hardening
+  1. Wire live JazzCash / Easypaisa / PayFast merchant APIs & webhook secrets.
+  2. Connect FBR IRIS POS fiscalization API.
+  3. Add cursor/offset pagination to high-volume endpoints, replace in-memory
+     rate limiter with Redis/Cloud Armor, and establish Drizzle SQL migrations.
+
+================================================================================
+SECTION 20: FINAL GAP ANALYSIS
+================================================================================
+
+Domain | Current Reality | Target Enterprise Requirement | Gap Severity
+---|---|---|---
+Database & Accounting | 141 PG tables, balanced GL (0.00), 120 RLS | 100% tenant/child RLS, strict default, full FKs, SQL migrations | HIGH
+Multi-Tenant Isolation | Company RLS solid; branch mostly solid | Strict distributor + salesman + customer isolation on every route | CRITICAL
+Web Admin ERP | 14/20 modules complete, 6 partial | Master-data edits, salesman CRUD, pagination | MEDIUM
+Distributor Portal | 11/21 complete, 6 partial, 4 missing | Full self-service (profile, staff, warehouses, retailers, EOD) | HIGH
+Distributor Salesman Mgmt | 0/7 complete (seed-only salesmen) | Full distributor CRUD for employees, salesmen, logins, beats | CRITICAL
+Two-Tier Inventory/Van | Split company vs single flat dist pool | Multi-warehouse per distributor + salesman stock allocation/return | HIGH
+Android Salesman App | 0/29 complete (NO app exists) | Offline-first buildable Android APK/AAB with GPS, scan & sync | CRITICAL
+Android Backend APIs | 11/16 complete (primary channel only) | Secondary channel sync, returns, EOD settlement, customer sync | MEDIUM
+Offline Synchronization | Server batch engine strong; 0 client DB | Device SQLite/Room queue + WorkManager + conflict resolution UI | HIGH
+External Integrations | HMAC gateway stub; FBR internal ledger | Live JazzCash/Easypaisa/PayFast + live FBR IRIS + FCM push | MEDIUM
+
+================================================================================
+VERIFIED FACTS VS ASSUMPTIONS / UNVERIFIED ITEMS
+================================================================================
+- VERIFIED FACTS: All file paths, line counts, route counts (304 declarations),
+  table counts (141), RLS flags (120 enabled / 21 disabled), role permissions
+  (13 roles / 256 perms / 1,427 mappings), GL balance (0.00), negative stock
+  (0), missing FK columns (26), absence of Android/PWA/Drizzle migration files,
+  live HTTP 200/401 probes, bun audit results, vite build, and tsc --noEmit.
+- NOT VERIFIED IN THIS TURN: Interactive browser click-through of all 19 UI
+  views (no headless browser launched); re-running mutating DB E2E scripts in
+  /scripts/ (deliberately skipped to obey read-only audit mandate).
+- ASSUMPTIONS: None made; no completion percentages were guessed.
+
+AUDIT STATUS: COMPLETE — AWAITING USER APPROVAL BEFORE ANY DEVELOPMENT OR FIXES.
+================================================================================

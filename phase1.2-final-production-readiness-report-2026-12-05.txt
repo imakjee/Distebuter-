@@ -1,0 +1,902 @@
+================================================================================
+PAKISTAN NATIONAL MULTI-COMPANY DISTRIBUTION ERP
+PHASE 1.2 — FINAL INDEPENDENT PRODUCTION READINESS VERIFICATION REPORT
+================================================================================
+
+Report Date:            2026-12-05
+Audit Mode:             STRICTLY READ-ONLY INDEPENDENT VERIFICATION
+Architecture Verified:  React + TypeScript + Vite | Node.js + Express |
+                        Cloud SQL PostgreSQL 18.6 (Drizzle ORM) |
+                        Firebase Authentication + Firebase Admin SDK
+Project Name:           Pakistan Distribution ERP (metadata.json)
+Firebase Project ID:    level-cosmos-5g33w (authDomain: level-cosmos-5g33w.firebaseapp.com)
+DB Application Role:    ai_studio_app_user (rolsuper=false, rolbypassrls=false,
+                        rolcreaterole=false, rolcreatedb=false)
+Package Manager:        Bun (bun.lock present; no package-lock.json / yarn.lock)
+Modifications Made:     NONE (0 source files edited, 0 package/lock files edited,
+                        0 dependencies upgraded, 0 DB schema/data modifications)
+
+Allowed Finding Labels:
+  PASS | PASS WITH WARNINGS | PARTIAL | FAIL | NOT VERIFIED
+
+================================================================================
+1. EXECUTIVE SUMMARY
+================================================================================
+
+Final Deployment Recommendation:  READY FOR CONTROLLED STAGING
+(NOT ready for external multi-company or distributor/customer production rollout
+until the newly identified High-severity API gaps, account linking gaps, and
+interactive browser Google Sign-In verification below are completed.)
+
+Overall Independent Verdict:
+  - Core architecture, Cloud SQL PostgreSQL RLS (134/134 tenant & child tables
+    with ENABLE + FORCE and dual-variable USING/WITH CHECK), double-entry
+    accounting balance (0.00 diff across 36 JVs / 84 lines), inventory
+    integrity (0 negative stock rows, 0.000 distributor stock movement diff),
+    TypeScript compilation (0 errors), Vite production build, backend startup,
+    and all Phase 1.1-remediated endpoints (dashboard, logistics, van sales,
+    routes/beats, recovery, products, barcode, hr/payroll) are VERIFIED SOLID.
+  - However, deeper independent read-only auditing across ALL 20 route files
+    (304 registered Express endpoints) uncovered 4 real remaining security gaps
+    outside the Phase 1.1 checklist, plus operational provisioning gaps and 1
+    historical scheme budget variance:
+      [F-01 | FAIL - HIGH]        PUT /api/v1/roles/:id/permissions lets
+                                  single-company COMPANY_ADMIN overwrite the
+                                  GLOBAL role_permissions matrix for ALL
+                                  companies.
+      [F-02 | FAIL - HIGH]        GET /api/v1/claims/overview leaks
+                                  products[].purchasePrice, distributorPrice,
+                                  minSellingPrice, batches[].unitCost, and 4
+                                  company warehouses to DISTRIBUTOR & CUSTOMER.
+      [F-03 | FAIL - HIGH]        GET /api/v1/notifications & PATCH /:id/read
+                                  expose all 57 company-wide notifications
+                                  (payment captures, approvals, expiry, low
+                                  stock) to ALL 13 roles (including CUSTOMER,
+                                  DISTRIBUTOR, SALESMAN & unlinked accounts).
+      [F-04 | FAIL - MEDIUM-HIGH] invoices[].cogsTotal leaks on 4 endpoints
+                                  (/sales, /channels/primary/overview,
+                                  /channels/secondary/overview,
+                                  /portal/distributor/overview) and
+                                  distributorInventory[].weightedAvgCost leaks
+                                  on /portal/distributor/overview.
+      [F-05 | PARTIAL - MEDIUM]   Incomplete user-to-entity provisioning UX/API
+                                  (no API/UI to set employees.user_id for
+                                  SALESMAN; OrgUsersView.tsx omits distributorId
+                                  and customerId selectors; assign-role can
+                                  overwrite a SUPER_ADMIN role row in-company).
+      [F-06 | PASS WITH WARNINGS] sendRouteError() echoes raw error.message on
+                                  unhandled exceptions (risk of Drizzle SQL text
+                                  in error body on unexpected DB errors).
+      [F-07 | NOT VERIFIED]       Interactive browser Google Sign-In producing
+                                  a real signed Firebase ID token JWT could not
+                                  be executed (no browser binary or user Google
+                                  session in this headless CLI environment).
+      [F-08 | PASS WITH WARNINGS] Pre-existing 5 transitive bun audit advisories
+                                  (all in unused Firestore/RTDB sub-packages or
+                                  dev-only drizzle-kit).
+      [F-09 | PASS WITH WARNINGS] Missing baseline report file:
+                                  phase1-security-remediation-report-2026-12-05.txt
+                                  is not present on disk.
+
+================================================================================
+2. PREVIOUS AUDIT CLAIMS INDEPENDENTLY VERIFIED
+================================================================================
+
+Baseline Report Availability:
+  1. phase1-security-remediation-report-2026-12-05.txt
+     Status: NOT VERIFIED (FILE NOT FOUND anywhere in workspace; only referenced
+     by phase1-independent-security-verification-report-2026-12-05.txt. Disclosed
+     transparently per Section 2.)
+  2. phase1-independent-security-verification-report-2026-12-05.txt
+     Status: PASS (Present on disk; inspected.)
+  3. phase1.1-security-remediation-report-2026-12-05.txt
+     Status: PASS (Present on disk; claims independently verified below.)
+  (Also present on disk: master-system-audit-report-2026-12-05.txt,
+   distributor-portal-mobile-audit-report.txt, audit-report.txt.)
+
+Independent Verification of Phase 1.1 Report Claims:
+
+  Claim                                               Label
+  --------------------------------------------------  ------------------
+  1. GET /dashboard/summary hides profit/stock/cost   PASS
+     & fails closed (403) for unlinked roles
+  2. GET /logistics/overview returns 0 batches,       PASS
+     no unitCost, fails closed for unlinked roles
+  3. Van Sales blocks CUSTOMER/DISTRIBUTOR &          PASS
+     unlinked SALESMAN; profitability returns 403
+  4. Routes & Beats blocks CUSTOMER/DISTRIBUTOR &     PASS
+     unlinked SALESMAN appropriately
+  5. Recovery overview/targets/daily-collections      PASS
+     hide cost keys & fail closed (403) unlinked
+  6. GET /products strips cost tiers for D1/C1        PASS
+  7. Barcode overview blocks CUSTOMER/DISTRIBUTOR &   PASS
+     unlinked SALESMAN (403)
+  8. HR/Payroll overview blocks external roles (403)  PASS
+     & payroll_items joins payroll_runs on companyId
+  9. Accounting overview blocks external roles (403)  PASS
+ 10. All 134 tenant policies use dual-variable        PASS
+     fallback in BOTH USING & WITH CHECK
+ 11. All 14 true child tables have ENABLE + FORCE     PASS
+     RLS + EXISTS parent-join dual-var policies
+ 12. companies has NO FORCE RLS (disabled_but_forced  PASS
+     = 0 across all 141 public tables)
+ 13. 13-role permission counts match (SALESMAN=25,    PASS
+     DISTRIBUTOR=23, CUSTOMER=15, admins=256)
+ 14. Zero cost-key leaks across "all" endpoints       FAIL
+     (See F-02 & F-04: /claims/overview, /sales,
+      /channels/primary|secondary/overview, and
+      /portal/distributor/overview still leak cost
+      fields outside Phase 1.1's fixed list.)
+ 15. Complete cross-company admin isolation           FAIL
+     (See F-01: PUT /roles/:id/permissions lets
+      COMPANY_ADMIN mutate global role_permissions.)
+ 16. Complete notification isolation                  FAIL
+     (See F-03: GET /notifications returns all 50
+      recent company notifications to all 13 roles.)
+ 17. TypeScript (tsc --noEmit) passes (0 errors)      PASS
+ 18. Vite production build passes                     PASS
+ 19. 16-table DB row snapshot matches exactly         PASS
+ 20. Live DB GL balance diff = 0.00 & 0 neg stock     PASS
+ 21. Scheme reservation data consistent               PASS WITH WARNINGS
+     (See Section 13: Rs. 37.00 / 1.000 qty variance
+      on SCH-CLM-427826.)
+
+================================================================================
+3. FIREBASE AUTHENTICATION RESULTS
+================================================================================
+
+Overall Auth Middleware Status: PARTIAL (Live invalid-token gates PASS;
+interactive real Google Sign-In NOT VERIFIED; 2 minor hardening items.)
+
+Source-Code Inspection (src/lib/firebase-admin.ts, src/lib/firebase.ts,
+src/middleware/auth.ts, src/context/AuthContext.tsx, src/lib/api.ts, server.ts):
+  - Firebase Admin SDK initializes with explicit projectId: "level-cosmos-5g33w"
+    from firebase-applet-config.json (lines 5-9).
+  - Client SDK initializes with firebase/app + firebase/auth + GoogleAuthProvider
+    (signInWithPopup, onAuthStateChanged, signOut). Zero Firestore/RTDB imports.
+  - All 20 Express routers under /api/v1/* are mounted behind requireAuth in
+    server.ts (lines 61-80). Only GET /api/health is public.
+  - resolveTenantContext() enforces email_verified === true (line 60), restricts
+    SUPER_ADMIN bootstrap strictly to getAuthorizedSuperAdminEmail() (lines
+    40-44, 69), checks dbUser.isActive (line 117), requires at least 1 row in
+    user_roles (line 176), rejects cross-company x-company-id for non-super-admins
+    with HTTP 403 (line 217), and rejects cross-branch x-branch-id for
+    branch-assigned non-super-admins with HTTP 403 (line 227).
+  - Client cannot alter roleCode, hierarchyLevel, distributorId, or customerId
+    via headers or request body during authentication (all resolved from DB).
+
+Live HTTP Auth Gate Probes Executed Against http://127.0.0.1:3000/api/v1/auth/me:
+  A. Unauthenticated Requests:
+     - Missing Authorization header  => HTTP 401 ("Unauthorized: Missing Bearer token")   [PASS]
+     - Empty "Bearer " header        => HTTP 401 ("Unauthorized: Missing Bearer token")   [PASS]
+     - Whitespace "Bearer    "       => HTTP 401 ("Unauthorized: Missing Bearer token")   [PASS]
+     - Non-Bearer "Basic ..." header => HTTP 401 ("Unauthorized: Missing Bearer token")   [PASS]
+     - Unknown /api/v1/* path unauth => HTTP 401 (prevents route enumeration)             [PASS]
+  B. Invalid Tokens (benign dummy structural JWTs, no real secrets used):
+     - Malformed JWT string          => HTTP 401 ("Unauthorized: Invalid or expired session token") [PASS]
+     - Expired RS256 dummy JWT       => HTTP 401 ("Unauthorized: Invalid or expired session token") [PASS]
+     - Wrong-project aud/iss JWT     => HTTP 401 ("Unauthorized: Invalid or expired session token") [PASS]
+     - Unsigned alg:none dummy JWT   => HTTP 401 ("Unauthorized: Invalid or expired session token") [PASS]
+  C. Valid Real Google-Issued Firebase Token:
+     - Real signed JWT verification  => NOT VERIFIED (see Section 4)
+  D. Auth Code Hardening Observations:
+     - [PASS WITH WARNINGS] adminAuth.verifyIdToken(token) (auth.ts:289) does
+       not pass checkRevoked=true; revoked Firebase sessions remain accepted
+       until natural ID token expiration (up to 60 minutes).
+     - [PASS WITH WARNINGS] Email reconciliation (auth.ts:88) updates users.uid
+       when matching users.email without restricting to uid LIKE 'pending-%'.
+     - [PASS WITH WARNINGS] lastLoginAt is updated (auth.ts:78) before checking
+       if (!dbUser.isActive) (auth.ts:117), though inactive users are still
+       blocked with HTTP 403.
+     - [PASS WITH WARNINGS] For SUPER_ADMIN, x-branch-id is ignored unless
+       x-company-id is also sent (auth.ts:188-210).
+     - [PASS] Inactive user enforcement verified in code (auth.ts:117-119 -> 403).
+       Runtime execution against a real deactivated Firebase account: NOT VERIFIED
+       (only 1 active SUPER_ADMIN user exists in live DB; no DB edits allowed).
+
+================================================================================
+4. REAL GOOGLE SIGN-IN VERIFICATION STATUS
+================================================================================
+
+Status: NOT VERIFIED
+
+Limitation Disclosure:
+  - No Chromium, Google Chrome, or Playwright binary is installed in the audit
+    container (`NO_BROWSER_BIN`).
+  - No interactive Google account session or private credentials exist in this
+    headless environment (and per audit rules, credentials were not requested
+    and no fake Firebase accounts were created).
+  - Consequently, the 7-step interactive browser flow (login page Google popup,
+    real Google-issued Firebase ID token verification, authenticated /auth/me,
+    authenticated protected API call, and post-logout 401) could NOT be executed.
+  - Verified indirectly:
+      * GET / returns HTTP 200 (1,309 bytes, HTML title "Pakistan Distribution
+        ERP", <div id="root"> mount present) [PASS].
+      * AuthContext.tsx correctly invokes signInWithPopup(auth,
+        googleAuthProvider), attaches Bearer ID token via user.getIdToken() in
+        apiFetch(), loads /api/v1/auth/me, and clears tenant headers + calls
+        signOut(auth) on logout [PASS - code inspection].
+  - Required before production launch: A human administrator must perform the
+    7-step interactive Google Sign-In verification on the staging URL in a
+    real browser for SUPER_ADMIN, COMPANY_ADMIN, DISTRIBUTOR, SALESMAN, and
+    CUSTOMER accounts.
+
+================================================================================
+5. DISTRIBUTOR ACCOUNT PROVISIONING VERIFICATION
+================================================================================
+
+Status: PARTIAL
+
+Live Database State:
+  - Total users in `users`: 1 (SUPER_ADMIN: sideaismail828@gmail.com, active,
+    uid prefix evlrq7fM..., role SUPER_ADMIN).
+  - Live `DISTRIBUTOR` user accounts: 0 (4 distributor business records exist).
+
+Verified Provisioning Capabilities:
+  - [PASS] Schema supports `user_roles.distributor_id` FK.
+  - [PASS] Pending pre-provisioning via `POST /api/v1/users/assign-role`
+    (org.routes.ts:477) accepts `distributorId`, checks company ownership via
+    `assertCompanyRecord(tx, distributors, ...)`, creates a `pending-...` user
+    row, and reconciles UID on first verified Google Sign-In.
+  - [PASS] Unlinked `DISTRIBUTOR` accounts fail closed with HTTP 403 on
+    /dashboard/summary, /inventory/balances, /inventory/ledger, /distributors,
+    /sales, /returns, /claims/overview, /bi/overview, /logistics/overview,
+    /recovery/overview, /recovery/targets, /recovery/reports/daily-collections,
+    /channels/primary/overview, /channels/secondary/overview, and
+    /portal/distributor/overview.
+  - [FAIL] Unlinked `DISTRIBUTOR` still receives HTTP 200 on
+    `GET /api/v1/notifications` (leaking 50 company-wide notifications) and
+    `GET /api/v1/products` (sanitized catalog only).
+  - [PARTIAL] `POST /api/v1/users/assign-role` does NOT require `distributorId`
+    when assigning the `DISTRIBUTOR` role, and does NOT validate that
+    `distributor.branchId === branchId`.
+  - [FAIL] Frontend `src/views/OrgUsersView.tsx` (lines 234, 251-254) does NOT
+    include a `distributorId` selector (`form` only has email, fullName, roleId,
+    branchId). Admins cannot link a distributor user via the UI.
+  - [NOT VERIFIED] Real end-to-end Firebase login as a live DISTRIBUTOR account.
+
+================================================================================
+6. SALESMAN ACCOUNT LINKING VERIFICATION
+================================================================================
+
+Status: PARTIAL
+
+Live Database State:
+  - Live `salesmen` records: 2 (`SM-LHE-01` under Lahore branch, `SM-KHI-01`
+    under Karachi branch).
+  - Linked to `users` (`employees.user_id IS NOT NULL`): **0 of 2** (both false).
+  - Live `SALESMAN` user accounts in `user_roles`: 0.
+
+Verified Provisioning Capabilities:
+  - [PASS] Backend resolution (`resolveAuthenticatedSalesman` joining
+    `salesmen -> employees` on `employees.user_id = tenant.userId`) resolves
+    salesman ID, `branchId`, and `distributorId` strictly from the database.
+  - [PASS] Unlinked `SALESMAN` fails closed with HTTP 403 on /dashboard/summary,
+    /inventory/balances, /inventory/ledger, /customers, /sales, /returns,
+    /claims/overview, /logistics/overview, /van-sales/overview,
+    /van-sales/reports/profitability, /routes, /recovery/overview,
+    /recovery/targets, /recovery/reports/daily-collections, /barcode/overview,
+    /channels/secondary/overview, and /mobile/salesman/sync-bundle.
+  - [FAIL] Unlinked `SALESMAN` still receives HTTP 200 on:
+      * `GET /api/v1/notifications` (50 company-wide notifications)
+      * `GET /api/v1/warehouses` (all 4 branch warehouses)
+      * `GET /api/v1/commissions/overview` (empty payouts/ranking/rules, but
+        returns `lookups.salesmen[1]` and `lookups.branches[4]`)
+      * `GET /api/v1/bi/overview` (empty metrics, `financialRedacted: true`,
+        `salesmanId: "__UNLINKED_SALESMAN__"`, 200 instead of 403)
+      * `GET /api/v1/products` (sanitized catalog)
+  - [FAIL] **No API endpoint or UI workflow exists to set `employees.user_id`**
+    (`POST /api/v1/hr/employees` at field-portal-finance.routes.ts:959 omits
+    `userId`, and there is no `POST /salesmen` or `PATCH /employees/:id` route).
+    Linking a Firebase user to a salesman currently requires direct SQL.
+  - [NOT VERIFIED] Real end-to-end Firebase login as a live SALESMAN account.
+
+================================================================================
+7. CUSTOMER ACCOUNT LINKING VERIFICATION
+================================================================================
+
+Status: PARTIAL
+
+Live Database State:
+  - Live `customers` records: 3.
+  - Live `CUSTOMER` user accounts in `user_roles`: 0.
+
+Verified Provisioning Capabilities:
+  - [PASS] Schema supports `user_roles.customer_id` FK; `resolveTenantContext`
+    populates `tenant.customerId`; `GET /api/v1/auth/me` returns `customerId`.
+  - [PASS] `POST /api/v1/users/assign-role` accepts `customerId` and checks
+    company ownership via `assertCompanyRecord(tx, customers, ...)`.
+  - [PASS] Unlinked `CUSTOMER` fails closed with HTTP 403 on all core sales,
+    returns, claims, logistics, recovery, secondary channels, and dashboard APIs.
+  - [FAIL] Unlinked `CUSTOMER` still receives HTTP 200 on
+    `GET /api/v1/notifications` (50 company-wide notifications).
+  - [PARTIAL] `GET /api/v1/users` (org.routes.ts:392-408) omits
+    `userRoles.customerId` from its SELECT output; `assign-role` does not make
+    `customerId` mandatory for the `CUSTOMER` role or cross-check branch.
+  - [FAIL] Frontend `src/views/OrgUsersView.tsx` has NO `customerId` selector.
+  - [NOT VERIFIED] Real end-to-end Firebase login as a live CUSTOMER account.
+
+================================================================================
+8. DEPENDENCY SECURITY AUDIT (READ-ONLY)
+================================================================================
+
+Status: PASS WITH WARNINGS (No upgrades executed in Phase 1.2)
+
+Tool & Command Executed: `bun audit` (bun v1.4.5, lockfile: `bun.lock`) + `bun why`
+Total Advisories Reported: 5 (3 High, 1 Moderate, 1 Low) across 3 packages.
+
+Important Runtime Exposure Fact (Verified via grep across `src/` and `server.ts`):
+  - Output of Firestore / Realtime Database import scan: ZERO_FIRESTORE_RTDB_IMPORTS
+  - `src/lib/firebase.ts` imports ONLY `firebase/app` and `firebase/auth`.
+  - `src/lib/firebase-admin.ts` imports ONLY `firebase-admin/app` and `firebase-admin/auth`.
+  - Application persists exclusively in Cloud SQL PostgreSQL via Drizzle ORM + `pg`.
+
+Detailed Finding Table:
+
+  1) Package:            @grpc/grpc-js (Advisory 1 — GHSA-m9gg-hp2v-232j)
+     Installed Version:  1.9.16 (also 1.14.7 nested under google-gax — SAFE)
+     Vulnerable Range:   <1.13.6
+     Fixed Version:      1.13.6 (safe 1.14.7 already exists in tree for firebase-admin)
+     Dependency Path:    firebase@13.4.0 > @firebase/firestore@4.20.0 (requires ~1.9.0) > @grpc/grpc-js@1.9.16
+                         (also via firebase@13.4.0 > @firebase/firestore-compat@0.4.18)
+     Severity:           HIGH
+     Classification:     Production dependency tree — DORMANT / UNREACHABLE
+                         (gRPC server cert check; Firestore SDK is never imported
+                          and client Vite bundle does not run a gRPC server.)
+     Upgrade Type:       Requires upstream `firebase` minor/major release bumping
+                         `@firebase/firestore` beyond `~1.9.0` (or tested override).
+     Compatibility Risk: Low-Medium if forced via override; low once upstream updates.
+
+  2) Package:            @grpc/grpc-js (Advisory 2 — GHSA-f596-whhp-79r4)
+     Installed Version:  1.9.16
+     Vulnerable Range:   <1.13.6
+     Fixed Version:      1.13.6
+     Dependency Path:    Same as Advisory 1 (`firebase@13.4.0 > @firebase/firestore@4.20.0`)
+     Severity:           LOW
+     Classification:     Production dependency tree — DORMANT / UNREACHABLE
+     Upgrade Type:       Resolved together with Advisory 1.
+     Compatibility Risk: Same as Advisory 1.
+
+  3) Package:            websocket-driver (Advisory 3 — GHSA-mxfr-rg9v-vp3c)
+     Installed Version:  0.8.2
+     Vulnerable Range:   <0.8.3
+     Fixed Version:      0.8.3
+     Dependency Path:    firebase@13.4.0 > @firebase/database@1.1.6 > faye-websocket@0.11.4 (>=0.5.1) > websocket-driver@0.8.2
+                         firebase-admin@14.5.1 > @firebase/database-compat@2.1.8 > @firebase/database@1.1.6 > faye-websocket@0.11.4 > websocket-driver@0.8.2
+     Severity:           HIGH
+     Classification:     Production dependency tree — DORMANT / UNREACHABLE
+                         (Firebase Realtime Database is never imported or used.)
+     Upgrade Type:       PATCH (0.8.2 -> 0.8.3, already within `>=0.5.1` semver range!)
+     Compatibility Risk: Very low (non-breaking patch).
+
+  4) Package:            websocket-driver (Advisory 4 — GHSA-pgmr-8h6h-x8vv)
+     Installed Version:  0.8.2
+     Vulnerable Range:   <0.8.3
+     Fixed Version:      0.8.3
+     Dependency Path:    Same as Advisory 3 (`faye-websocket@0.11.4`)
+     Severity:           HIGH
+     Classification:     Production dependency tree — DORMANT / UNREACHABLE
+     Upgrade Type:       PATCH (resolved together with Advisory 3).
+     Compatibility Risk: Very low.
+
+  5) Package:            esbuild (Advisory 5 — GHSA-67mh-4wv8-2f99)
+     Installed Version:  0.18.20 (nested under @esbuild-kit/core-utils)
+                         Note: top-level esbuild is 0.25.12 (SAFE) and tsx nested
+                         esbuild is 0.28.2 (SAFE).
+     Vulnerable Range:   <=0.24.2
+     Fixed Version:      0.25.0
+     Dependency Path:    drizzle-kit@0.31.11 > @esbuild-kit/esm-loader@2.6.5 > @esbuild-kit/core-utils@3.3.2 (~0.18.20) > esbuild@0.18.20
+     Severity:           MODERATE
+     Classification:     Development / CLI migration tooling ONLY (note:
+                         drizzle-kit is currently declared in `dependencies`
+                         instead of `devDependencies` in package.json, but is
+                         never imported by server.ts or Vite app code).
+     Upgrade Type:       Requires future `drizzle-kit` release that drops
+                         legacy `@esbuild-kit/esm-loader` (major/minor upgrade).
+     Compatibility Risk: Medium if upgrading drizzle-kit major version; re-test
+                         migration tooling before rollout.
+
+Manifest Hygiene Observation (package.json):
+  - Dev-only packages currently listed under `dependencies` instead of
+    `devDependencies`: `@types/pg`, `@types/qrcode`, `drizzle-kit`, `vite`,
+    `@vitejs/plugin-react`, `@tailwindcss/vite`.
+
+================================================================================
+9. DEPENDENCY UPGRADE RECOMMENDATIONS (FUTURE MAINTENANCE PLAN)
+================================================================================
+
+(For future approval — NOT executed in Phase 1.2)
+
+  Priority 1 — Safe Zero-Risk Patch (Immediate next maintenance window):
+    - Update `websocket-driver` from `0.8.2` to `>=0.8.3` inside `bun.lock`
+      (e.g., `bun audit fix` or targeted `overrides: { "websocket-driver": ">=0.8.3" }`).
+      Eliminates 2 of the 3 High advisories with minimal risk.
+
+  Priority 2 — Move CLI/Build Packages to devDependencies:
+    - Move `drizzle-kit`, `@types/pg`, `@types/qrcode` (and build plugins if
+      production image runs prebuilt `dist/`) to `devDependencies` so production
+      runtime audits separate dev tooling from runtime packages.
+
+  Priority 3 — Track Upstream `firebase` & `drizzle-kit`:
+    - When `firebase` ships `@firebase/firestore` requiring `@grpc/grpc-js >=1.13.6`,
+      upgrade `firebase` and verify Google Sign-In in staging browser.
+    - When `drizzle-kit` v1.x removes `@esbuild-kit/core-utils`, upgrade in a
+      branch and verify schema introspection / SQL generation against staging DB.
+    - Avoid forcing `@grpc/grpc-js` override across major/minor boundaries
+      without testing `firebase` build compatibility.
+
+================================================================================
+10. TENANT ISOLATION RESULTS
+================================================================================
+
+Overall Status: PARTIAL
+
+Verification Method:
+  - Read-only in-process Express GET probes mounting all 20 real routers with
+    live database `role_permissions` sets and real live company/distributor/
+    customer records (ZERO database writes).
+  - Source-code inspection of write handlers (POST/PUT/PATCH/DELETE).
+  - Cross-referenced prior Phase 1 (15/15) & Phase 1.1 (25/25) suite evidence.
+
+Role-by-Role Summary:
+  - SUPER_ADMIN:     PASS (Authorized cross-company reads via withTenantTx;
+                     global companies access verified.)
+  - COMPANY_ADMIN:   FAIL (Cross-company escalation risk via
+                     PUT /api/v1/roles/:id/permissions at org.routes.ts:436 —
+                     mutates GLOBAL role_permissions for ALL companies. Also
+                     POST /users/assign-role:526 lacks guard preventing
+                     overwrite of a SUPER_ADMIN's user_roles entry in-company.)
+  - BRANCH_MANAGER:  PASS WITH WARNINGS (x-branch-id locked in auth.ts; branch
+                     filters enforced on orders, visits, logs, analytics, van
+                     sales, recovery; note GET /notifications is company-wide.)
+  - DISTRIBUTOR:     PARTIAL (Own stock/orders/invoices/receipts/recovery/
+                     dashboard/logistics strictly scoped & unlinked fails closed
+                     with 403; HOWEVER leaks occur on /notifications,
+                     /claims/overview cost/warehouse fields, and cogsTotal /
+                     weightedAvgCost on /sales, /channels/*, /portal/distributor.)
+  - SALESMAN:        PARTIAL (All Phase 1 & 1.1 routes enforce ownership & fail
+                     closed for unlinked salesmen; HOWEVER live DB has 0 linked
+                     salesmen, so linked-salesman runtime testing relied on
+                     Phase 1/1.1 test scripts rather than live DB rows. Unlinked
+                     SALESMAN still gets 200 on /notifications, /warehouses,
+                     /commissions/overview [1 lookupSalesmen, 4 lookupBranches],
+                     and /bi/overview [empty redacted].)
+  - CUSTOMER:        PARTIAL (Own orders/invoices/receipts/recovery/dashboard/
+                     logistics strictly scoped & unlinked fails closed with 403;
+                     HOWEVER leaks occur on /notifications [50 company rows],
+                     /claims/overview [purchasePrice, distributorPrice,
+                     minSellingPrice, unitCost, 4 company warehouses], and
+                     /channels/secondary/overview [invoices[].cogsTotal].)
+
+Write Authorization Note:
+  - Because Phase 1.2 prohibits database modifications, live mutating write
+    probes (POST/PUT/PATCH/DELETE) were NOT committed against the database.
+    Write-route authorization was verified by code inspection across all 304
+    routes (303/303 operational routes enforce requirePermission /
+    requireAnyPermission; all 14 child tables enforce WITH CHECK RLS).
+
+================================================================================
+11. POSTGRESQL RLS FINAL VERIFICATION
+================================================================================
+
+Overall Status: PASS WITH WARNINGS
+
+Live Catalog Inspection (PostgreSQL 18.6, user: ai_studio_app_user):
+  - Application DB role privileges:
+      rolsuper = false | rolbypassrls = false |
+      rolcreaterole = false | rolcreatedb = false                   [PASS]
+  - Total tables in `public` schema:          141
+  - Tables with RLS enabled (`relrowsecurity`): 134                 [PASS]
+  - Tables with RLS forced (`relforcerowsecurity`): 134             [PASS]
+  - RLS enabled but NOT forced:               0                     [PASS]
+  - RLS disabled but forced:                  0                     [PASS]
+  - Non-RLS tables (7 — all global auth/platform tables):
+      companies, organizations, permissions, role_permissions,
+      roles, user_roles, users (all `force = false`)                [PASS]
+  - Tables with `company_id` column lacking RLS:
+      `roles` (nullable optional column) and `user_roles` (global
+      auth bootstrap mapping queried in resolveTenantContext)       [PASS WITH WARNINGS]
+  - Policy stats (`policyname = 'tenant_isolation'`):
+      total = 134 | qual_both_vars = 134 | with_check_both_vars = 134
+      | with_check_null = 0 | missing_STRICT = 0 | other_policies = 0 [PASS]
+  - All 14 true child tables without `company_id` (verified 14/14):
+      distributor_grn_items, goods_receipt_items, packing_carton_items,
+      payroll_items, pick_list_items, purchase_items, return_items,
+      sales_invoice_items, sales_order_items, secondary_invoice_items,
+      secondary_order_items, secondary_return_items,
+      tertiary_sales_items, warehouse_transfer_items
+      -> ALL 14 have ENABLE + FORCE + EXISTS parent-join + dual-var
+         USING and WITH CHECK.                                      [PASS]
+
+Controlled Live SQL RLS Probes (Executed inside BEGIN ... ROLLBACK — 0 commits):
+  Baseline Company A rows: sales_orders = 21, sales_order_items = 21
+
+  1) STRICT + empty vars:
+     parent = 0, child = 0, companies = 3 (global readable)         [PASS]
+  2) STRICT + Company A (both vars):
+     parent = 21, child = 21                                        [PASS]
+  3) STRICT + alien company UUID:
+     SELECT: parent = 0, child = 0                                  [PASS]
+     UPDATE: parent = 0 rows, child = 0 rows                        [PASS]
+     DELETE: parent = 0 rows, child = 0 rows                        [PASS]
+     INSERT: parent -> PG 42501, child -> PG 42501                  [PASS]
+  4) PERMISSIVE + ONLY app.company_id = alien UUID:
+     SELECT: parent = 0, child = 0                                  [PASS]
+     UPDATE: parent = 0 rows | DELETE: parent = 0 rows              [PASS]
+     INSERT: parent -> PG 42501                                     [PASS]
+  5) PERMISSIVE + ONLY app.current_company_id = alien UUID:
+     SELECT: parent = 0, child = 0                                  [PASS]
+  6) PERMISSIVE + BOTH vars empty (CLI / seed fallback):
+     SELECT: parent = 21, child = 21                                [PASS WITH WARNINGS]
+     (Warning: By intentional design for CLI/seed scripts, omitting
+      withTenantTx defaults to permissive empty context. Every backend
+      tenant query must continue using withTenantTx.)
+
+================================================================================
+12. API SECURITY RESULTS (ALL 20 ROUTERS / 304 ENDPOINTS)
+================================================================================
+
+Overall Status: PARTIAL (Core security strong; 4 specific FAIL items below)
+
+Static Scan Across All 20 Route Files (src/server/routes/*.ts):
+  - Total registered routes scanned: 304
+  - Routes protected by requireAuth (server.ts): 304 / 304          [PASS]
+  - Operational routes with requirePermission/requireAnyPermission:
+    303 / 303 (only GET /api/v1/auth/me intentionally omits it)     [PASS]
+  - Unfiltered child-table queries in src/server/: 0                [PASS]
+  - Raw `res.status(500)` returning stack or error.message: 0       [PASS]
+  - `dangerouslySetInnerHTML` / `eval` / `new Function`: 0          [PASS]
+  - `sql.raw()` usage: ONLY internal integer SAVEPOINT names
+    (`mob_ord_${ordIdx}`) in mobile-salesman-sync.service.ts        [PASS]
+  - Unscoped `db.select()` calls in routes: global tables only
+    (companies, organizations, roles, permissions, rolePermissions);
+    consolidated reports verified gated by SUPER_ADMIN/GROUP_ADMIN  [PASS]
+  - Duplicate shadowed routes (minor hygiene):                      [PASS WITH WARNINGS]
+      POST /mobile/salesman/offline-order, /collections, /offline-sync
+      are defined in mobile-salesman.routes.ts (line 66, active) AND
+      shadowed legacy copies in field-portal-finance.routes.ts /
+      routes-beats.routes.ts.
+  - Response security headers on /api/health:                       [PASS WITH WARNINGS]
+      x-powered-by: "Express" exposed; X-Content-Type-Options,
+      Strict-Transport-Security, Content-Security-Policy, and
+      Referrer-Policy headers are absent (null).
+  - Rate limiter (server.ts:39-53):                                 [PASS WITH WARNINGS]
+      In-memory Map (300 req/min/IP) without entry pruning or
+      distributed store; `trust proxy` set to boolean `true`.
+
+Verified API Security Findings Requiring Remediation Before Production:
+
+  [F-01 | FAIL - HIGH] Global Role Permission Mutation by Single-Tenant Admin
+    Endpoint:  PUT /api/v1/roles/:id/permissions (src/server/routes/org.routes.ts:436)
+    Evidence:  Line 439 permits `COMPANY_ADMIN` and `GROUP_ADMIN` (not only
+               `SUPER_ADMIN`) to delete and replace rows in global `role_permissions`.
+    Impact:    An admin of Company B can alter permissions for ALL roles (except
+               SUPER_ADMIN) across Company A and Company C globally.
+
+  [F-02 | FAIL - HIGH] Internal Cost & Warehouse Leakage in Claims Overview
+    Endpoint:  GET /api/v1/claims/overview (src/server/routes/claims.routes.ts:143)
+    Evidence:  Live read-only GET returned HTTP 200 to BOTH `DISTRIBUTOR` and
+               `CUSTOMER` containing:
+                 - `products[].purchasePrice`
+                 - `products[].distributorPrice`
+                 - `products[].minSellingPrice`
+                 - `batches[].unitCost`
+                 - `warehouses` (4 company warehouses)
+
+  [F-03 | FAIL - HIGH] Company-Wide Notification Leakage & Mutation Across All Roles
+    Endpoints: GET /api/v1/notifications & PATCH /api/v1/notifications/:id/read
+               (src/server/routes/org.routes.ts:574-602)
+    Evidence:  Live DB grants `notifications:view` to ALL 13 roles (including
+               CUSTOMER, DISTRIBUTOR, SALESMAN). Live read-only GET returned
+               50 of 57 company-wide notifications (31 PAYMENT, 24 APPROVAL,
+               1 EXPIRY, 1 LOW_STOCK; samples: "Batch Near Expiry (21 Days)",
+               "Online Payment Captured (PAY-583139-380)") even to `CUSTOMER`,
+               `DISTRIBUTOR`, and unlinked accounts. PATCH allows marking any
+               company notification as read.
+
+  [F-04 | FAIL - MEDIUM-HIGH] COGS & Weighted Avg Cost Leakage on 4 Endpoints
+    Evidence from live read-only GET probes:
+      1. GET /api/v1/sales (trade.routes.ts:887) -> `invoices[].cogsTotal`
+         exposed to DISTRIBUTOR.
+      2. GET /api/v1/channels/primary/overview (sales-channels.routes.ts:87) ->
+         `invoices[].cogsTotal` exposed to DISTRIBUTOR.
+      3. GET /api/v1/channels/secondary/overview (sales-channels.routes.ts:385) ->
+         `invoices[].cogsTotal` exposed to BOTH DISTRIBUTOR and CUSTOMER.
+      4. GET /api/v1/portal/distributor/overview (distributor-portal.routes.ts:64) ->
+         `invoices[].cogsTotal` AND `distributorInventory[].weightedAvgCost`
+         exposed to DISTRIBUTOR.
+
+  [F-05 | PARTIAL - MEDIUM] Role Assignment Guard & Provisioning UI/API Gaps
+    Locations: org.routes.ts:477, org.routes.ts:392, OrgUsersView.tsx:234,
+               field-portal-finance.routes.ts:959
+    Evidence:  (a) COMPANY_ADMIN calling assign-role on a SUPER_ADMIN's email
+               deletes/replaces that user's in-company role row (line 526);
+               (b) distributorId/customerId not required when assigning those
+               roles and branch consistency not cross-checked; (c) GET /users
+               omits customerId; (d) OrgUsersView.tsx lacks distributorId and
+               customerId fields; (e) no API/UI to set employees.user_id.
+
+  [F-06 | PASS WITH WARNINGS - MEDIUM] Verbose DB Error Forwarding
+    Location:  src/server/services/tenant-guard.ts:310-319 (`sendRouteError`)
+    Evidence:  Returns `error.message` verbatim for non-HttpError instances;
+               unhandled Drizzle query failures include SQL statements (though
+               no credentials or stack traces).
+
+  [F-07 | PASS WITH WARNINGS - LOW-MEDIUM] Unlinked SALESMAN 200 Responses
+    Evidence:  GET /api/v1/warehouses returns 4 branch warehouses to unlinked
+               SALESMAN; GET /api/v1/commissions/overview returns 200 with
+               `lookups.salesmen[1]` and `lookups.branches[4]`; GET /api/v1/bi/overview
+               returns 200 (redacted empty metrics) rather than fail-closed 403.
+
+  (Verified PASS — zero cost leaks on: /dashboard/summary, /products,
+   /inventory/balances, /inventory/ledger, /distributors, /returns, /schemes,
+   /bi/overview [gp=null, np=null, financialRedacted=true], /logistics/overview,
+   /recovery/overview, /recovery/targets, /recovery/reports/daily-collections.)
+
+================================================================================
+13. ACCOUNTING AND INVENTORY INTEGRITY RESULTS (READ-ONLY)
+================================================================================
+
+Overall Status: PASS WITH WARNINGS (Zero accounting or stock errors; 1 scheme
+budget historical variance noted.)
+
+Core Table Row Counts (Identical Before & After Phase 1.2 — 0 DB changes):
+  users: 1 | user_roles: 1 | customers: 3 | distributors: 4 | salesmen: 2 |
+  employees: 3 | sales_orders: 21 | sales_invoices: 5 | secondary_orders: 4 |
+  secondary_invoices: 3 | receipts: 27 | returns: 8 | claims: 14 |
+  trade_schemes: 1 | journal_entries: 36 | journal_entry_lines: 84 |
+  audit_logs: 98 | mobile_sync_logs: 85 | payroll_runs: 0 | payroll_items: 0 |
+  notifications: 57 | companies: 3
+
+  Comparison vs Phase 1.1 Report (16 tracked tables): EXACT 16/16 MATCH [PASS]
+
+Accounting Integrity:
+  - SUM(debit - credit) on journal_entry_lines:   0.00              [PASS]
+  - SUM(total_debit - total_credit) on headers:   0.00              [PASS]
+  - Per-JV header/line imbalance count:           0 / 36            [PASS]
+
+Inventory & Distributor Stock Integrity:
+  - Negative inventory_balances rows:             0                 [PASS]
+  - Negative distributor_inventory_balances rows: 0                 [PASS]
+  - Distributor stock movements vs balances reconciliation:
+      * Batch TPL-2611-A: balance=576.000, mov_sum=576.000, diff=0.000 [PASS]
+      * Batch SFA-2609-K: balance=7.000,   mov_sum=7.000,   diff=0.000 [PASS]
+  - Orphan distributor_stock_movements:           0 / 4             [PASS]
+
+Sales, Receipts, Returns, Payroll & Relationships:
+  - Orphan sales_invoices -> sales_orders:        0                 [PASS]
+  - Cross-party sales_invoices vs sales_orders:   0                 [PASS]
+  - Orphan receipts (bad customer/distributor):   0 / 27            [PASS]
+  - Receipts with neither customer nor dist:      0 / 27            [PASS]
+  - Orphan returns -> sales_invoices:             0 / 8             [PASS]
+    (Note: 6 DAMAGED_CLAIM [1 with invoice], 2 DISTRIBUTOR_RETURN [1 with invoice])
+  - Orphan secondary_invoices -> orders:          0 / 3             [PASS]
+  - Orphan customers -> distributors:             0 / 3             [PASS]
+  - Orphan salesmen -> distributors:              0 / 2             [PASS]
+  - Orphan payroll_items -> payroll_runs:         0 / 0             [PASS]
+  - Orphan scheme_applications -> trade_schemes:  0 / 3             [PASS]
+
+Trade Scheme Budget Discrepancy (Disclosed Without Modifying Data):
+  - [PASS WITH WARNINGS] `trade_schemes` row `SCH-CLM-427826`
+    ("Test Eid Promo Scheme 427826", status APPROVED, budget_amount NULL):
+      * Table counters:  used_scheme_qty = 7.000 | utilized_budget = 250.00
+      * `scheme_applications` (3 RESERVED rows: 65.00 + 74.00 + 74.00):
+                         SUM(paid_base_qty) = 6.000 | SUM(total_expense_value) = 213.00
+      * Variance:        qty diff = 1.000 | budget diff = Rs. 37.00
+      * Likely cause:    Historical pre-Phase-1 non-atomic test reservation
+                         before Phase 1 added savepoint atomicity. Also note
+                         development test-named records exist in the database
+                         and should be cleaned before production go-live.
+
+================================================================================
+14. TYPESCRIPT RESULT
+================================================================================
+
+Status: PASS
+Command: `lint_applet` (`tsc --noEmit`)
+Result:  "Linting completed successfully" — 0 errors, 0 warnings.
+
+================================================================================
+15. VITE PRODUCTION BUILD RESULT
+================================================================================
+
+Status: PASS
+Command: `compile_applet` (`vite build`)
+Result:  "Build succeeded - the applet is compiled" — exit code 0.
+
+================================================================================
+16. BACKEND STARTUP RESULT
+================================================================================
+
+Status: PASS
+Running Process: `tsx server.ts --port 3000 --host 0.0.0.0` (PID 3454 active)
+Live Probes:
+  - GET http://127.0.0.1:3000/api/health => HTTP 200
+    {"status":"ok","service":"pakistan-distribution-erp","timezone":"Asia/Karachi"}
+  - GET http://127.0.0.1:3000/           => HTTP 200
+    (1,309 bytes, valid SPA shell, <title>Pakistan Distribution ERP</title>,
+     <div id="root"> present)
+
+================================================================================
+17. FAILED TESTS AND THEIR EXACT REASONS
+================================================================================
+
+1. [FAIL] Cross-Company Role Matrix Authorization (`PUT /api/v1/roles/:id/permissions`)
+   Reason: `src/server/routes/org.routes.ts:439` allows `COMPANY_ADMIN` and
+   `GROUP_ADMIN` to mutate the global `role_permissions` table shared across
+   all 3 companies.
+
+2. [FAIL] Claims Overview Cost & Warehouse Sanitization (`GET /api/v1/claims/overview`)
+   Reason: Live read-only GET as `DISTRIBUTOR` and `CUSTOMER` returned
+   `products[].purchasePrice`, `products[].distributorPrice`,
+   `products[].minSellingPrice`, `batches[].unitCost`, and 4 company warehouses.
+
+3. [FAIL] Notification Access Control (`GET /api/v1/notifications`, `PATCH /:id/read`)
+   Reason: `notifications:view` is granted to all 13 roles and the query filters
+   only by `company_id`, exposing 50 of 57 company-wide operational/payment
+   notifications to `CUSTOMER`, `DISTRIBUTOR`, `SALESMAN`, and unlinked accounts.
+
+4. [FAIL] Invoice COGS & Distributor WAC Stripping (4 Endpoints)
+   Reason: Live read-only GET returned `invoices[].cogsTotal` on `/sales`,
+   `/channels/primary/overview`, `/channels/secondary/overview` (also to
+   CUSTOMER), and `/portal/distributor/overview` (which also returned
+   `distributorInventory[].weightedAvgCost`).
+
+5. [FAIL] Complete UI/API User Account Linking Workflows
+   Reason: `OrgUsersView.tsx` has no `distributorId` or `customerId` fields when
+   assigning roles, and no backend route exists to link `employees.user_id` for
+   `SALESMAN` accounts.
+
+(Note: Minor Phase 1.2 diagnostic query syntax/column adjustments during live
+discovery were read-only probe typos, not application failures.)
+
+================================================================================
+18. UNVERIFIED ITEMS (HONEST DISCLOSURE)
+================================================================================
+
+  1. Interactive Browser Google Sign-In Flow (7 steps)              [NOT VERIFIED]
+     Reason: No browser binary or Google account session in container.
+  2. Valid Live Firebase ID Token Verification via Google JWKS      [NOT VERIFIED]
+     Reason: No real signed Google JWT available in headless CLI.
+  3. Live Firebase Login for COMPANY_ADMIN / DISTRIBUTOR /          [NOT VERIFIED]
+     SALESMAN / CUSTOMER Real Accounts
+     Reason: Only 1 user (`SUPER_ADMIN`) exists in live DB; 0 live
+     accounts exist for the other 12 roles.
+  4. Runtime Inactive User Rejection on Real Firebase Token         [NOT VERIFIED]
+     Reason: Verified in code (`auth.ts:117-119 -> 403`), not via live
+     deactivated DB user (read-only rule prohibits modifying `users`).
+  5. Baseline Report `phase1-security-remediation-report-2026-12-05.txt` [NOT VERIFIED]
+     Reason: File does not exist in workspace directory.
+  6. Mutating Write E2E Suites Re-Execution During Phase 1.2        [NOT VERIFIED]
+     Reason: Deliberately NOT executed in Phase 1.2 to honor strict
+     zero-DB-modification rule (last verified 7/7 PASS in Phase 1.1
+     report immediately prior; zero code edits occurred since).
+  7. Authenticated Browser Navigation Across All Frontend Views     [NOT VERIFIED]
+     Reason: Requires authenticated browser session.
+
+================================================================================
+19. REMAINING SECURITY RISKS (PRIORITIZED)
+================================================================================
+
+  HIGH:
+    - [F-01] COMPANY_ADMIN can overwrite global `role_permissions` for all companies.
+    - [F-02] `/claims/overview` exposes internal purchasePrice/unitCost/minSellingPrice
+             and company warehouses to DISTRIBUTOR and CUSTOMER.
+    - [F-03] `/notifications` leaks company-wide payment/approval/expiry/low-stock
+             notifications to all 13 roles (including unlinked accounts).
+  MEDIUM-HIGH:
+    - [F-04] `invoices[].cogsTotal` leaks on 4 endpoints; `weightedAvgCost` leaks
+             on `/portal/distributor/overview`.
+  MEDIUM:
+    - [F-05] `assign-role` can replace SUPER_ADMIN's in-company role row; lacks
+             mandatory entity link & branch validation; no UI/API to link
+             `employees.user_id`.
+    - [F-06] `sendRouteError` forwards raw `error.message` on unhandled DB errors.
+    - [RLS]  Permissive both-variables-empty RLS fallback remains active for
+             unwrapped queries (mitigated while all routes use `withTenantTx`).
+  LOW-MEDIUM:
+    - [F-07] Unlinked SALESMAN gets HTTP 200 on `/warehouses` (4 branch warehouses),
+             `/commissions/overview` (`lookups.salesmen[1]`, `branches[4]`), and
+             `/bi/overview` (redacted empty).
+    - [AUTH] `verifyIdToken` lacks `checkRevoked=true`; email reconciliation lacks
+             `pending-` UID prefix check.
+    - [HTTP] Missing security response headers; `x-powered-by: Express` exposed;
+             unpruned single-instance in-memory rate limiter Map.
+    - [CSV]  `exportToCsv` (`src/lib/api.ts:36`) does not neutralize leading
+             spreadsheet formula characters (`=`, `+`, `-`, `@`).
+    - [DEPS] 5 transitive `bun audit` advisories (currently dormant/unreachable
+             or dev-only).
+    - [DATA] Rs. 37.00 scheme variance on test-named scheme `SCH-CLM-427826`.
+
+================================================================================
+20. PRODUCTION READINESS CLASSIFICATION
+================================================================================
+
+  Category A — Security:                              PARTIAL
+    - Authentication:                                 PARTIAL
+    - Authorization:                                  PARTIAL (F-01 HIGH)
+    - Tenant isolation:                               PARTIAL (F-01, F-03 HIGH)
+    - PostgreSQL RLS:                                 PASS WITH WARNINGS
+    - Sensitive data exposure:                        FAIL    (F-02, F-04)
+
+  Category B — Infrastructure:                        PASS WITH WARNINGS
+    - Database security:                              PASS WITH WARNINGS
+    - Backend configuration:                          PASS WITH WARNINGS
+    - Firebase configuration:                         PARTIAL (live login NOT VERIFIED)
+    - Dependency security:                            PASS WITH WARNINGS
+
+  Category C — Application:                           PASS WITH WARNINGS
+    - API stability:                                  PASS
+    - Frontend build:                                 PASS
+    - Backend startup:                                PASS
+    - Existing module regression:                     PASS WITH WARNINGS (read-only audit)
+
+  Category D — Business Integrity:                    PASS WITH WARNINGS
+    - Accounting:                                     PASS
+    - Inventory:                                      PASS
+    - Distributor records:                            PASS
+    - Sales records:                                  PASS WITH WARNINGS (scheme variance)
+
+  ------------------------------------------------------------------------------
+  FINAL DEPLOYMENT RECOMMENDATION:   READY FOR CONTROLLED STAGING
+  ------------------------------------------------------------------------------
+
+  Rationale: Not `NOT READY` for internal staging because core architecture,
+  134/134 PostgreSQL RLS policies, GL/inventory integrity, 401 auth gates, and
+  builds are healthy; NOT `LIMITED PRODUCTION PILOT` or `READY FOR PRODUCTION`
+  because High-severity cross-company role-matrix mutation (F-01), cost/warehouse
+  leakage on `/claims/overview` (F-02), company-wide `/notifications` exposure
+  (F-03), invoice COGS leakage (F-04), and unverified real Google Sign-In must
+  be closed before serving real external tenants, distributors, or customers.
+
+================================================================================
+21. RECOMMENDED NEXT STEPS (IN ORDER — AWAITING EXPLICIT APPROVAL)
+================================================================================
+
+  1. Phase 1.3 Targeted Hardening Patch (Before Any Production Onboarding):
+     - Restrict `PUT /api/v1/roles/:id/permissions` exclusively to `SUPER_ADMIN`.
+     - Sanitize `products` (`sanitizeProductForTenant`), strip `batches[].unitCost`,
+       and hide company `warehouses` for external/field roles on `GET /claims/overview`.
+     - Scope `GET /notifications` and `PATCH /notifications/:id/read` by `user_id`
+       (and role/party ownership) and fail closed (403) for unlinked accounts.
+     - Strip `cogsTotal` from invoices on `/sales`, `/channels/primary/overview`,
+       `/channels/secondary/overview`, `/portal/distributor/overview`, and strip
+       `weightedAvgCost` from `distributorInventory` on `/portal/distributor/overview`.
+     - Harden `sendRouteError` to return `fallbackMessage` (and HTTP 500) for
+       unexpected non-`HttpError` database exceptions instead of raw SQL text.
+     - Block `COMPANY_ADMIN` from modifying `SUPER_ADMIN` rows in `assign-role`,
+       require/cross-check `distributorId`/`customerId` & branch consistency,
+       and expose `customerId` in `GET /users`.
+     - Enforce fail-closed `403` for unlinked `SALESMAN` on `/warehouses`,
+       `/commissions/overview`, and `/bi/overview`; add `app.disable('x-powered-by')`
+       and `X-Content-Type-Options: nosniff`; pass `checkRevoked=true` on token
+       verification (or document revocation SLA); restrict email UID linking to
+       `pending-*` rows.
+
+  2. Account Provisioning & Manual Firebase Sign-In QA (Controlled Staging):
+     - Add `distributorId` / `customerId` selectors in `OrgUsersView.tsx` and an
+       admin endpoint/UI to link `employees.user_id` (or deliver in Phase 2
+       Distributor & Salesman Management before onboarding field users).
+     - Perform live browser Google Sign-In QA with real staging accounts for
+       SUPER_ADMIN, COMPANY_ADMIN, DISTRIBUTOR, SALESMAN, and CUSTOMER, plus
+       deactivated-user rejection and logout checks.
+
+  3. Dependency Maintenance & Data Hygiene:
+     - Apply low-risk patch bump `websocket-driver@0.8.3` in `bun.lock`.
+     - Reconcile or archive development test data (including `SCH-CLM-427826`
+       Rs. 37.00 variance) before initializing production tenant data.
+
+  4. Only After Items 1–3 Pass:
+     - Re-run verification and proceed to Phase 2 (Distributor Management,
+       Salesman Management, Android field app workflows).
+
+================================================================================
+READ-ONLY COMPLIANCE CONFIRMATION
+================================================================================
+Confirmed: Zero source code files modified, zero package.json/lockfile edits,
+zero dependencies installed/upgraded, zero migrations run, zero database rows
+inserted/updated/deleted (post-audit 16-table snapshot matches pre-audit
+snapshot bit-for-bit; RLS SQL probes rolled back inside BEGIN ... ROLLBACK).
+
+STOPPED PRIOR TO PHASE 2 — AWAITING USER REVIEW AND EXPLICIT APPROVAL.
+================================================================================

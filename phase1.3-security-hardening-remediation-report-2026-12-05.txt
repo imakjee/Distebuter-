@@ -1,0 +1,684 @@
+================================================================================
+PAKISTAN NATIONAL MULTI-COMPANY DISTRIBUTION ERP
+PHASE 1.3 — TARGETED SECURITY HARDENING & ACCOUNT LINKING REMEDIATION REPORT
+================================================================================
+Report File   : phase1.3-security-hardening-remediation-report-2026-12-05.txt
+Report Date   : 2026-12-05
+Baseline Audit: phase1.2-final-production-readiness-report-2026-12-05.txt
+Phase Scope   : Phase 1.3 Targeted Security Hardening Only (NO Phase 2 Work)
+Status Labels : FIXED & VERIFIED | FIXED — NOT FULLY VERIFIED | NOT FIXED | NOT APPLICABLE
+================================================================================
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+Phase 1.3 targeted security hardening has been implemented and independently
+verified against the existing Pakistan National Multi-Company Distribution ERP
+without modifying the system architecture, database schema, package dependencies,
+frontend layout/theme, or historical production business data.
+
+All seven verified Phase 1.2 security findings (F-01 through F-07), plus
+authentication hardening, HTTP security headers, bounded rate-limiter cleanup,
+and CSV formula-injection protection, have been remediated:
+
+  - F-01 Cross-Company Role Permission Modification   : FIXED & VERIFIED
+  - F-02 Claims Overview Cost & Warehouse Leakage     : FIXED & VERIFIED
+  - F-03 Notification Data Leakage & IDOR             : FIXED & VERIFIED
+  - F-04 Invoice COGS & Distributor WAC Cost Leakage  : FIXED & VERIFIED
+  - F-05 Incomplete Account Linking (Dist/Cust/SM)    : FIXED & VERIFIED
+  - F-06 Raw Internal Error Exposure (sendRouteError) : FIXED & VERIFIED
+  - F-07 Unlinked Salesman Fail-Closed 403 Gaps       : FIXED & VERIFIED
+  - Auth Inactive User & Pending UID Reconciliation   : FIXED & VERIFIED
+  - Auth Token Revocation Lookup (verifyIdToken)      : FIXED — NOT FULLY VERIFIED
+    (Environment IAM caveat documented in Section 11 & Section 21)
+  - HTTP Security Headers & X-Powered-By Removal      : FIXED & VERIFIED
+  - Bounded In-Memory Rate Limiter Pruning            : FIXED & VERIFIED
+  - CSV Formula-Injection Neutralization              : FIXED & VERIFIED
+
+Automated Verification Result:
+  - Phase 1.3 Security Suite (test-phase1.3-security.ts) : 34/34 PASSED, 0 FAILED
+  - All 7 Existing Regression Suites                     : 7/7 PASSED (100%)
+  - Total Suites Verified                                : 8/8 PASSED
+  - Production Build (vite build / compile_applet)       : PASS
+  - TypeScript Typecheck (tsc --noEmit / lint_applet)    : PASS (0 errors)
+
+--------------------------------------------------------------------------------
+2. MANDATORY ARCHITECTURE PRESERVATION CHECK
+--------------------------------------------------------------------------------
+Existing stack preserved without exception:
+  - Frontend      : React + TypeScript + Vite (NO redesign, theme unchanged)
+  - Backend       : Node.js + Express REST APIs (server.ts, port 3000)
+  - Database      : Cloud SQL PostgreSQL 18.6 (ai_studio_app_user, non-superuser,
+                    no RLS bypass)
+  - ORM           : Drizzle ORM (0 schema changes, 0 new migrations required)
+  - Auth          : Firebase Authentication + Firebase Admin SDK
+                    (projectId: level-cosmos-5g33w — Authentication ONLY)
+  - Forbidden Tech: Zero Supabase, zero Firestore, zero Realtime Database,
+                    zero MongoDB, zero replacement ORM/backend/auth provider.
+  - Dependencies  : package.json and bun.lock completely untouched
+                    (mtime: 2026-12-05 08:01:22 UTC; sizes: 1145 B / 134131 B).
+
+--------------------------------------------------------------------------------
+3. FINDING F-01 — GLOBAL ROLE PERMISSION MODIFICATION
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Root Cause (Phase 1.2):
+  PUT /api/v1/roles/:id/permissions allowed COMPANY_ADMIN and GROUP_ADMIN users
+  to rewrite rows in the global `role_permissions` table, enabling a single-
+  company administrator to escalate or disable permissions for all companies.
+
+Remediation Applied (src/server/routes/org.routes.ts):
+  1. Restricted PUT /api/v1/roles/:id/permissions strictly to `tenant.isSuperAdmin`
+     (returns HTTP 403 for COMPANY_ADMIN, GROUP_ADMIN, and all other roles).
+  2. Added UUID format validation on `:id` (returns HTTP 400 on malformed IDs).
+  3. Blocked modification of the SUPER_ADMIN role's permissions unconditionally
+     (returns HTTP 403 even for SUPER_ADMIN callers).
+  4. Deduplicated supplied `permissionIds` and verified every UUID exists in the
+     `permissions` table before deleting/inserting (returns HTTP 400 if any
+     unknown permission ID is supplied, rolling back cleanly with no partial write).
+
+Evidence (test-phase1.3-security.ts):
+  - F01-01 PASS: COMPANY_ADMIN rejected with HTTP 403; CUSTOMER perms unchanged.
+  - F01-02 PASS: GROUP_ADMIN rejected with HTTP 403.
+  - F01-03 PASS: SUPER_ADMIN role matrix protected with HTTP 403.
+  - F01-04 PASS: Non-UUID role returns 400; nonexistent permission UUID returns 400.
+  - F01-05 PASS: SUPER_ADMIN valid update + duplicate dedup -> HTTP 200; restored
+                 immediately to original 15 CUSTOMER permissions.
+
+--------------------------------------------------------------------------------
+4. FINDING F-02 — CLAIMS OVERVIEW COST & WAREHOUSE LEAKAGE
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Root Cause (Phase 1.2):
+  GET /api/v1/claims/overview returned raw `products` (including `purchasePrice`,
+  `minSellingPrice`, and restricted price tiers), raw `batches` (including
+  `unitCost`), company-wide `warehouses`, and internal Chart of Accounts rows to
+  DISTRIBUTOR, CUSTOMER, and SALESMAN callers. Additionally,
+  GET /api/v1/claims/lookup-invoices returned unsanitized invoice rows and items.
+
+Remediation Applied (src/server/routes/claims.routes.ts):
+  1. Mapped `products` through `sanitizeProductForTenant(tenant, p)`:
+     - DISTRIBUTOR: strips `purchasePrice` & `minSellingPrice` (keeps authorized
+       `distributorPrice` & retail/MRP pricing).
+     - SALESMAN   : strips `purchasePrice`, `minSellingPrice`, & `distributorPrice`.
+     - CUSTOMER   : strips `purchasePrice`, `minSellingPrice`, `distributorPrice`,
+                    `wholesalePrice`, & `tradePrice`.
+     - Internal cost-authorized roles: full fields preserved.
+  2. Returned `warehouses: []` and `batches: []` for DISTRIBUTOR, CUSTOMER, and
+     SALESMAN callers (preventing company-wide warehouse & `unitCost` exposure).
+     Internal roles retain scoped `warehouses` and `batches` (mapped via
+     `sanitizeBatchForTenant`).
+  3. Returned `accounts: []` whenever `!canViewInternalCosts(tenant)`.
+  4. Scoped `branches` to `tenant.branchId` for external/field roles.
+  5. Applied `sanitizeInvoiceForTenant` to primary & secondary invoices (and
+     nested `items[].costPrice`) in GET /api/v1/claims/lookup-invoices.
+
+Evidence (test-phase1.3-security.ts):
+  - F02-01 PASS: DISTRIBUTOR gets zero purchasePrice/minSellingPrice, empty
+                 warehouses/batches/accounts.
+  - F02-02 PASS: CUSTOMER gets zero internal cost or wholesale/distributor tiers.
+  - F02-03 PASS: SALESMAN gets zero purchasePrice/minSellingPrice/distributorPrice,
+                 empty warehouses/batches.
+  - F02-04 PASS: COMPANY_ADMIN retains purchasePrice, warehouses, batches.unitCost,
+                 and COA accounts.
+  - F02-05 PASS: claims/lookup-invoices strips cogsTotal & items[].costPrice for
+                 DISTRIBUTOR.
+
+--------------------------------------------------------------------------------
+5. FINDING F-03 — NOTIFICATION DATA LEAKAGE & IDOR
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Root Cause (Phase 1.2 + Phase 1.3 Code Audit Bonus Catches):
+  1. GET /api/v1/notifications returned ALL company notifications (`user_id` of
+     other users + `user_id IS NULL` internal broadcasts) to any authenticated
+     role with `notifications:view`.
+  2. PATCH /api/v1/notifications/:id/read updated any notification in the company
+     without ownership or role-visibility checks, UUID validation, or 404/403
+     verification.
+  3. Bonus catch in `distributor-portal.service.ts` (`getDistributorPortalOverview`):
+     `outstandingAlerts` included ALL unread company `PAYMENT` and `CREDIT_LIMIT`
+     notifications regardless of `userId` or `entityId`.
+  4. Bonus catch in `recovery-credit.routes.ts`: `CREDIT_OVERDUE` notifications
+     filtered on a non-existent `branchId` property without user ownership checks.
+
+Remediation Applied:
+  - src/server/routes/org.routes.ts:
+    * Added `assertNotificationCallerLinked`: unlinked DISTRIBUTOR, CUSTOMER,
+      and SALESMAN callers fail closed with HTTP 403 on BOTH GET and PATCH.
+    * External/field roles (`DISTRIBUTOR`, `SALESMAN`, `CUSTOMER`) can ONLY view
+      and mark read rows where `notifications.userId === tenant.userId`. They
+      never receive `user_id IS NULL` internal company broadcasts or other users'
+      private notifications.
+    * Internal authorized roles can view and mark read rows where
+      `user_id === tenant.userId OR user_id IS NULL` — never another specific
+      user's private notification.
+    * PATCH validates UUID (`400`), checks existence (`404`), checks company
+      ownership (`403`), checks visibility/ownership predicate (`403`), and
+      returns `{ ok: true, id }`.
+  - src/server/services/distributor-portal.service.ts:
+    * Scoped `outstandingAlerts` notifications strictly to caller's own private
+      alerts (`userId === tenant.userId`), non-private alerts matching
+      `entityId === activeDist.id`, or internal broadcasts only when `showCosts`.
+  - src/server/routes/recovery-credit.routes.ts:
+    * Scoped `CREDIT_OVERDUE` alerts strictly to `userId === tenant.userId` for
+      external/field roles and `userId IS NULL || userId === tenant.userId` for
+      internal roles.
+
+Evidence (test-phase1.3-security.ts):
+  - F03-01 PASS: Unlinked DISTRIBUTOR, SALESMAN, CUSTOMER receive HTTP 403 on
+                 both GET and PATCH /api/v1/notifications.
+  - F03-02 PASS: DISTRIBUTOR sees ONLY own private notification.
+  - F03-03 PASS: DISTRIBUTOR PATCH on salesman private -> 403 (DB stays unread),
+                 broadcast -> 403 (DB stays unread), Company B -> 404 (RLS),
+                 bad UUID -> 400, own private -> 200 (DB updated to read).
+  - F03-04 PASS: COMPANY_ADMIN sees own + company broadcasts (never external user
+                 private alerts), cannot PATCH salesman private notif (403), can
+                 PATCH broadcast (200).
+  - F03-05 PASS: Distributor portal overview excludes other-party PAYMENT broadcast
+                 and salesman private alert.
+
+--------------------------------------------------------------------------------
+6. FINDING F-04 — INVOICE COGS & DISTRIBUTOR INVENTORY COST LEAKAGE
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Root Cause (Phase 1.2):
+  Multiple invoice & portal endpoints returned raw `sales_invoices.cogs_total`,
+  `secondary_invoices.cogs_total`, `sales_invoice_items.cost_price`, and
+  `distributor_inventory_balances.weighted_avg_cost` (plus WAC-derived
+  `stockValue`) to non-cost roles (`DISTRIBUTOR`, `SALESMAN`, `CUSTOMER`).
+
+Remediation Applied:
+  - Added reusable helpers in `src/server/services/tenant-guard.ts`:
+    * `sanitizeInvoiceForTenant(tenant, invoice)` — removes `cogsTotal`,
+      `unitCost`, `costPrice`, `weightedAvgCost`, `freeGoodsCost` on invoice and
+      nested `items[]` when `!canViewInternalCosts(tenant)`.
+    * `sanitizeDistributorInventoryForTenant(tenant, row)` — removes
+      `weightedAvgCost`, `unitCost`, `costPrice`, `stockValue` when
+      `!canViewInternalCosts(tenant)`.
+    * `sanitizeBatchForTenant(tenant, batch)` — removes `unitCost`, `costPrice`,
+      `weightedAvgCost` when `!canViewInternalCosts(tenant)`.
+  - Applied consistently across:
+    1. GET /api/v1/sales (`trade.routes.ts`)
+    2. GET /api/v1/sales-orders/:id (`trade.routes.ts`)
+    3. GET /api/v1/channels/primary/overview (`invoices` & `pendingReceipts`,
+       `sales-channels.routes.ts`)
+    4. GET /api/v1/channels/secondary/overview (`invoices`, `sales-channels.routes.ts`)
+    5. GET /api/v1/portal/distributor/overview (`invoices`, `pendingPrimaryReceipts`,
+       `distributorInventory`, `distributor-portal.service.ts`)
+    6. GET /api/v1/portal/distributor/invoices/:invoiceId (`distributor-portal.service.ts`)
+    7. GET /api/v1/claims/lookup-invoices (`claims.routes.ts`)
+
+Evidence (test-phase1.3-security.ts):
+  - F04-01 through F04-05 PASS: External/field roles receive zero `cogsTotal`,
+    zero `weightedAvgCost`, and zero WAC-derived `stockValue`; COMPANY_ADMIN
+    retains full cost and valuation fields on every endpoint.
+
+--------------------------------------------------------------------------------
+7. FINDING F-05 — COMPLETE ACCOUNT LINKING (DISTRIBUTOR / CUSTOMER / SALESMAN)
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED (Zero Schema Changes — Existing Columns Reused)
+
+Schema Columns Reused:
+  - `user_roles.distributor_id` (existing)
+  - `user_roles.customer_id` (existing)
+  - `employees.user_id` (existing, joined to `salesmen.employee_id`)
+
+Backend Changes (src/server/routes/org.routes.ts):
+  1. GET /api/v1/users:
+     - Now runs inside `withTenantTx` (RLS-enforced), returns `customerId`,
+       `distributorName`, `customerName`, `linkedEmployeeId`, `linkedEmpCode`,
+       `linkedSalesmanId`, and `linkedSalesmanCode`.
+     - Strictly scoped to `tenant.companyId` for non-SUPER_ADMIN callers.
+  2. GET /api/v1/users/linking-options (new read endpoint, `users:view`):
+     - Returns active-company (and branch-scoped for branch roles) lists of
+       `distributors`, `customers`, and `employees` joined with `salesmen`.
+  3. POST /api/v1/users/assign-role:
+     - Migrated from `db.transaction` to `withTenantTx` so RLS tenant context is
+       active during all entity ownership checks.
+     - Protects `SUPER_ADMIN` and higher-privileged accounts from being modified
+       or overwritten by `COMPANY_ADMIN` or lower roles (HTTP 403).
+     - Enforces mandatory `distributorId` when assigning `DISTRIBUTOR` (`400`),
+       forbids simultaneous `customerId` (`400`), verifies same-company ownership,
+       validates `branchId` match (`400`), and defaults `branchId` from the
+       distributor when omitted.
+     - Enforces mandatory `customerId` when assigning `CUSTOMER` (`400`),
+       verifies same-company ownership, validates `branchId` & `distributorId`
+       consistency (`400`), clears unrelated `distributorId`, and defaults
+       `branchId` from the customer when omitted.
+     - Validates any optional `distributorId`/`customerId` passed on other roles.
+  4. PATCH /api/v1/employees/:id/link-user (new endpoint, `users:edit`):
+     - Links or unlinks (`userId: uuid | null`) an existing `employees` row to an
+       existing active-company `users` account without creating duplicate
+       salesman rows.
+     - Validates UUID (`400`), company ownership (RLS + `assertCompanyRecord`),
+       branch access for branch-scoped admins, target user membership in active
+       company (`403`), SUPER_ADMIN/higher-role protection (`403`), duplicate
+       employee link (`409`), duplicate user link (`409`), employee-user branch
+       consistency (`400`), and salesman-user distributor consistency (`400`).
+     - Emits `EMPLOYEE_USER_LINK` audit log entry (`LINK` / `UNLINK`).
+
+Minimal UI Changes (src/views/OrgUsersView.tsx — NO Redesign):
+  - Fetches `/api/v1/users/linking-options` alongside users and roles.
+  - Adds a "Linked Profile" column to the existing Active Company Users table.
+  - Adds conditional required Distributor selector (for `DISTRIBUTOR` role) and
+    Customer selector (for `CUSTOMER` role) to the existing "Assign Role to User"
+    modal, auto-filtering by selected branch and auto-filling branch if blank.
+  - Adds a compact "Link Salesman / Employee" button + modal calling
+    `PATCH /api/v1/employees/:id/link-user`.
+  - Zero theme, color palette, navigation, layout, or unrelated view changes.
+
+Live Production Accounts Policy:
+  - Per Phase 1.3 instructions, NO production Firebase accounts were created and
+    existing live salesmen (`SM-LHE-01` / `EMP-001` and `SM-KHI-01` / `EMP-002`)
+    remain unlinked (`user_id: null`) until real staging/production onboarding.
+
+Evidence (test-phase1.3-security.ts):
+  - F05-01 through F05-05 PASS (all positive and negative validation paths).
+
+--------------------------------------------------------------------------------
+8. FINDING F-06 — SAFE ERROR HANDLING (sendRouteError)
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Root Cause (Phase 1.2):
+  `sendRouteError` in `src/server/services/tenant-guard.ts` forwarded raw
+  `error.message` on any non-`HttpError` exception, creating risk of returning
+  raw PostgreSQL/Drizzle SQL strings, parameter names, or stack/internal error
+  text to API clients.
+
+Remediation Applied:
+  1. Hardened `sendRouteError` (`src/server/services/tenant-guard.ts`):
+     - `HttpError` instances return their explicit HTTP status and safe client
+       message.
+     - ALL other unexpected errors (PostgreSQL/Drizzle errors, TypeError,
+       network errors, unknown exceptions) are logged server-side via
+       `console.error('[API Route Error]', error)` and ALWAYS return HTTP 500
+       with `{ error: fallbackMessage }`.
+  2. Added UUID guard inside `assertCompanyRecord` (`400` on malformed UUIDs
+     before executing SQL queries).
+  3. Converted the 40 intentional user-facing domain validation `throw new Error(...)`
+     statements to `throw new HttpError(400, ...)` across `van-sales.routes.ts`,
+     `inventory.service.ts`, `trade.routes.ts`, and `field-portal-finance.routes.ts`
+     so legitimate business validation errors preserve HTTP 400 while unexpected
+     runtime/SQL errors strictly return HTTP 500 + generic message.
+
+Evidence:
+  - F06-01 PASS: Simulated Drizzle SQL error (`Failed query: select password_hash...`)
+    and `TypeError` return HTTP 500 with ONLY generic fallbackMessage (zero SQL
+    or property names leaked). `HttpError(422, ...)` preserves status & message.
+  - `test-van-sales-module.ts` PASS 100% (confirmed 400 validation status preserved).
+
+--------------------------------------------------------------------------------
+9. FINDING F-07 — UNLINKED SALESMAN FAIL-CLOSED 403 CONSISTENCY
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Root Cause (Phase 1.2):
+  Unlinked `SALESMAN` accounts received HTTP 200 (with unfiltered lookups or
+  `__UNLINKED_SALESMAN__` empty payloads) on `/warehouses`,
+  `/commissions/overview`, `/commissions/ranking`, `/bi/overview`, and
+  `/bi/forecasting` instead of failing closed with HTTP 403.
+
+Remediation Applied:
+  1. GET /api/v1/warehouses (`org.routes.ts`):
+     - Calls `resolveAuthenticatedSalesman(tx, tenant)` (throws `403` if unlinked).
+     - Distributor-linked salesmen receive `[]` (no company-wide warehouses).
+     - Company-linked salesmen receive only their own branch's warehouses.
+     - Unlinked DISTRIBUTOR / CUSTOMER fail closed with `403`; linked return `[]`.
+  2. GET /api/v1/commissions/overview & GET /api/v1/commissions/ranking
+     (`commissions.routes.ts`):
+     - Calls `resolveAuthenticatedSalesman(tx, tenant)` (throws `403` if unlinked).
+     - Scopes `lookups.salesmen` strictly to caller's own salesman record,
+       `lookups.branches` to caller's branch, `lookups.territories` to caller's
+       territory (if assigned), and `lookups.cashBankAccounts` to `[]` for
+       non-cost roles.
+  3. `resolveBiScope` (`bi-analytics.service.ts`, shared by `/bi/overview` and
+     `/bi/forecasting`):
+     - Removed `__UNLINKED_SALESMAN__` fallback sentinel; now calls
+       `resolveAuthenticatedSalesman(tx, tenant)` and throws HTTP `403` when
+       unlinked.
+
+Evidence (test-phase1.3-security.ts):
+  - F07-01 PASS: Unlinked SALESMAN receives HTTP 403 on all 5 routes
+                 (`/warehouses`, `/commissions/overview`, `/commissions/ranking`,
+                 `/bi/overview`, `/bi/forecasting`).
+  - F07-02 PASS: Linked SALESMAN receives scoped HTTP 200 on all endpoints.
+
+--------------------------------------------------------------------------------
+10. AUTHENTICATION HARDENING — ACCOUNT STATE & UID RECONCILIATION
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Remediation Applied (src/middleware/auth.ts):
+  1. Deactivated user check (`if (!byUid.isActive)` and `if (!byEmail.isActive)`)
+     now executes BEFORE updating `lastLoginAt` or `updatedAt`, throwing
+     `AuthResolutionError(403, ...)`.
+  2. Email-based UID reconciliation is now strictly limited to unique pre-assigned
+     placeholder accounts (`byEmail.uid.startsWith('pending-')`).
+     - If multiple rows match an email (`limit(2)`), returns `409 Conflict`.
+     - If an existing row already has an active non-`pending-` Firebase UID that
+       differs from `decoded.uid`, rejects with `403 Forbidden` and NEVER
+       overwrites the existing Firebase identity.
+  3. Rejects empty Bearer tokens cleanly (`401`).
+
+Evidence (test-phase1.3-security.ts):
+  - AUTH-01 PASS: Inactive user gets 403 and `lastLoginAt` remains unchanged.
+  - AUTH-02 PASS: `pending-*` user reconciles UID on first verified sign-in.
+  - AUTH-03 PASS: Active non-pending user UID overwrite rejected with 403; DB UID
+                  remains untouched.
+  - AUTH-04 PASS: Unverified email rejected with 403.
+
+--------------------------------------------------------------------------------
+11. AUTHENTICATION HARDENING — TOKEN REVOCATION CHECK (verifyIdToken)
+--------------------------------------------------------------------------------
+Status: FIXED — NOT FULLY VERIFIED (Runtime IAM Environment Caveat)
+
+Probe Performed Before Implementation:
+  `adminAuth.getUser('nonexistent-phase13-probe')` was tested against the live
+  preview runtime (`GOOGLE_APPLICATION_CREDENTIALS` unset, running on Cloud Run
+  sandbox host project `759991892189`). It returned:
+    `auth/internal-error` — Identity Toolkit API not enabled / no IAM permission
+    on the host runtime service account for project `level-cosmos-5g33w`.
+
+Remediation Applied (src/middleware/auth.ts & .env.example):
+  1. Added `shouldCheckTokenRevocation()`:
+     - Returns `true` automatically whenever `FIREBASE_CHECK_REVOKED=true` OR
+       when `GOOGLE_APPLICATION_CREDENTIALS` is mounted (production service account).
+     - Keeps offline cryptographic JWT signature/issuer/audience/expiry
+       verification working in preview without breaking live SUPER_ADMIN login.
+  2. Passed `shouldCheckTokenRevocation()` into `adminAuth.verifyIdToken(token, checkRevoked)`.
+  3. Added `mapFirebaseAuthError(err)` mapping `auth/id-token-revoked`,
+     `auth/id-token-expired`, `auth/user-disabled`, and any unknown auth error
+     to clean HTTP 401 responses with zero internal Firebase details leaked.
+  4. Documented `FIREBASE_CHECK_REVOKED` in `.env.example`.
+
+Why Marked FIXED — NOT FULLY VERIFIED:
+  - Code path and `mapFirebaseAuthError` revocation mapping are verified (AUTH-04).
+  - Live end-to-end Google Identity Toolkit revocation lookup requires deploying
+    with a Firebase Admin service account having IAM permission on project
+    `level-cosmos-5g33w` and setting `FIREBASE_CHECK_REVOKED=true`.
+
+--------------------------------------------------------------------------------
+12. HTTP SECURITY HEADERS & X-POWERED-BY REMOVAL
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Remediation Applied (server.ts):
+  - `app.disable('x-powered-by')`
+  - Added header middleware compatible with iframe preview and Google Sign-In popup:
+    * `X-Content-Type-Options: nosniff`
+    * `Referrer-Policy: strict-origin-when-cross-origin`
+    * `Permissions-Policy: camera=(self), microphone=(), geolocation=(self)`
+  - Deliberately omitted `X-Frame-Options: DENY` and overly restrictive CSP so
+    embedded preview iframe and Firebase OAuth popup continue working normally.
+
+Live Port 3000 Header Evidence (`curl -D - http://127.0.0.1:3000/api/health`):
+  HTTP/1.1 200 OK
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(self), microphone=(), geolocation=(self)
+  (X-Powered-By header absent on both /api/health and / HTML responses.)
+
+--------------------------------------------------------------------------------
+13. RATE LIMITER MEMORY SAFETY & LIMITATIONS
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED (Single-Instance Scope Documented)
+
+Remediation Applied (server.ts):
+  - Added `MAX_RATE_ENTRIES = 10_000` cap and `RATE_WINDOW_MS = 60_000`.
+  - Added `pruneRateHits(now)` evicting expired entries first and oldest keys if
+    capacity is exceeded.
+  - Added periodic cleanup timer (`setInterval(..., 60_000)`) with `.unref()` so
+    it never blocks graceful process shutdown.
+
+Known Operational Limitation:
+  - `rateHits` is in-memory per Node.js process. Multi-instance Cloud Run
+    deployments scaling horizontally beyond 1 instance should back rate limiting
+    with a shared store (e.g., Redis / Cloud Armor) prior to high-volume GA.
+
+--------------------------------------------------------------------------------
+14. CSV FORMULA-INJECTION PROTECTION
+--------------------------------------------------------------------------------
+Status: FIXED & VERIFIED
+
+Remediation Applied (src/lib/api.ts):
+  - Extracted and exported `escapeCsvCell(val: unknown): string` and applied it
+    to both headers and data cells inside `exportToCsv()`.
+  - Neutralizes any string matching `/^[\s\u0000-\u001f]*[=+\-@]/` or starting
+    with `\t` or `\r` by prefixing `'`, while preserving valid finite numbers
+    (`typeof val === 'number' && Number.isFinite(val)`) and plain negative
+    numeric strings (`/^-\d+(\.\d+)?$/`).
+  - Properly quotes cells containing `,`, `"`, `\n`, or `\r` (doubling internal `"`).
+
+Evidence (test-phase1.3-security.ts):
+  - CSV-01 PASS: `=1+1`, `=CMD|' /C calc'!A0`, `+1+1`, `-1+1`, `-SUM(A1:A2)`,
+                 `@SUM(1,2)`, `  =1+1`, `\t=1+1`, `\r=1+1`, `\u0000+2+2` all
+                 neutralized with leading `'`.
+  - CSV-02 PASS: `1250.5`, `-37`, `'-1250.50'`, `'2026-12-05'`, `'Rs. 15,200'`,
+                 `'Al-"Noor" Traders'`, Urdu `'لاہور ڈسٹری بیوشن'`, `null`, and
+                 `undefined` preserved cleanly.
+
+--------------------------------------------------------------------------------
+15. COMPLETE LIST OF MODIFIED / CREATED FILES
+--------------------------------------------------------------------------------
+Modified Application Files (12):
+  1. /server.ts
+  2. /src/middleware/auth.ts
+  3. /src/lib/api.ts
+  4. /src/server/services/tenant-guard.ts
+  5. /src/server/routes/org.routes.ts
+  6. /src/server/routes/claims.routes.ts
+  7. /src/server/routes/trade.routes.ts
+  8. /src/server/routes/sales-channels.routes.ts
+  9. /src/server/services/distributor-portal.service.ts
+ 10. /src/server/routes/commissions.routes.ts
+ 11. /src/server/services/bi-analytics.service.ts
+ 12. /src/server/routes/recovery-credit.routes.ts
+ 13. /src/server/routes/van-sales.routes.ts (HttpError 400 validation preservation)
+ 14. /src/server/services/inventory.service.ts (HttpError 400 validation preservation)
+ 15. /src/server/routes/field-portal-finance.routes.ts (HttpError 400 validation preservation)
+ 16. /src/views/OrgUsersView.tsx (minimal account linking controls only)
+ 17. /.env.example (FIREBASE_CHECK_REVOKED documentation comment)
+
+Created / Updated Test & Documentation Files (3):
+  1. /scripts/test-phase1.3-security.ts (NEW — 34 checks + deterministic cleanup)
+  2. /phase1.3-security-hardening-remediation-report-2026-12-05.txt (NEW)
+  3. /walkthrough.md (UPDATED)
+
+Explicitly Untouched:
+  - /package.json, /bun.lock
+  - /src/db/schema.ts, /drizzle/* (zero DB schema migrations)
+  - All frontend themes, colors, navigation, dashboards, and unrelated views.
+
+--------------------------------------------------------------------------------
+16. AUTOMATED TEST SUITE RESULTS (8/8 PASSED)
+--------------------------------------------------------------------------------
+  1. scripts/test-phase1.3-security.ts       : EXIT 0 — 34/34 PASSED, 0 FAILED
+  2. scripts/test-phase1-security.ts         : EXIT 0 — 15/15 PASSED, 0 FAILED
+  3. scripts/test-phase1.1-security.ts       : EXIT 0 — 25/25 PASSED, 0 FAILED
+  4. scripts/test-barcode-module.ts          : EXIT 0 — 9/9 PASSED, 0 FAILED
+  5. scripts/test-van-sales-module.ts        : EXIT 0 — ALL PASSED 100%
+  6. scripts/test-beat-route-module.ts       : EXIT 0 — ALL PASSED 100%
+  7. scripts/test-warehouse-logistics-module.ts : EXIT 0 — ALL PASSED 100%
+  8. scripts/test-recovery-credit-module.ts  : EXIT 0 — ALL PASSED 100%
+
+Note on Intermediate Catch During Regression Run:
+  Initial run of `test-van-sales-module.ts` returned HTTP 500 instead of 400 on
+  `BOOK_ORDER below minSellingPrice` because `van-sales.routes.ts` threw plain
+  `new Error(...)` rather than `new HttpError(400, ...)`. Converting those
+  intentional business-logic validation throws to `HttpError(400, ...)` resolved
+  the issue immediately while keeping `sendRouteError` 100% strict (HTTP 500 +
+  generic message for every unexpected error).
+
+--------------------------------------------------------------------------------
+17. LIVE SERVER HTTP PROBES (PORT 3000 AFTER RESTART)
+--------------------------------------------------------------------------------
+  - GET   /                                                        -> HTTP 200
+  - GET   /api/health                                              -> HTTP 200
+  - GET   /api/v1/auth/me (no token)                               -> HTTP 401
+  - GET   /api/v1/notifications (no token)                         -> HTTP 401
+  - GET   /api/v1/claims/overview (no token)                       -> HTTP 401
+  - GET   /api/v1/users/linking-options (no token)                 -> HTTP 401
+  - PATCH /api/v1/employees/00000000-...-0001/link-user (no token) -> HTTP 401
+  - PUT   /api/v1/roles/00000000-...-0001/permissions (no token)   -> HTTP 401
+  - GET   /api/v1/auth/me (Authorization: Bearer invalid.jwt.token)-> HTTP 401
+    Body: {"error":"Unauthorized: Invalid or expired session token"}
+
+--------------------------------------------------------------------------------
+18. BUILD & TYPECHECK VERIFICATION
+--------------------------------------------------------------------------------
+  - compile_applet (vite production build) : PASS — "Build succeeded - the applet is compiled"
+  - lint_applet (`tsc --noEmit`)           : PASS — Exit 0, zero TypeScript errors
+
+--------------------------------------------------------------------------------
+19. DATABASE BASELINE VS. POST-REMEDIATION COMPARISON
+--------------------------------------------------------------------------------
+Table                              Pre-1.3   Post-1.3   Delta
+------------------------------------------------------------------
+users                                  1         1        0
+user_roles                             1         1        0
+customers                              3         3        0
+distributors                           4         4        0
+salesmen                               2         2        0
+sales_orders                          21        21        0
+sales_invoices                         5         5        0
+secondary_orders                       4         4        0
+secondary_invoices                     3         3        0
+receipts                              27        27        0
+returns                                8         8        0
+claims                                14        14        0
+trade_schemes                          1         1        0
+journal_entries                       36        36        0
+journal_entry_lines                   84        84        0
+mobile_sync_logs                      85        85        0
+employees                              3         3        0
+notifications                         57        57        0
+companies                              3         3        0
+distributor_inventory_balances         2         2        0
+distributor_stock_movements            4         4        0
+scheme_applications                    3         3        0
+payroll_runs                           0         0        0
+payroll_items                          0         0        0
+audit_logs                            98       101       +3 (*)
+
+(*) Transparency note on `audit_logs` +3:
+  Zero residual rows were left by `scripts/test-phase1.3-security.ts`. The 3
+  rows (`VAN_SALES_ORDER: BOOK_ORDER` and two `VAN_SALES_INVOICE: DIRECT_INVOICE`
+  at `2026-12-05T10:56:55Z`) were emitted during re-execution of the existing
+  pre-built `scripts/test-van-sales-module.ts` regression script, whose cleanup
+  routine preserves audit trail entries.
+
+Historical Data Preservation:
+  - Zero production invoices, receipts, stock rows, journal entries, or claims
+    were altered or deleted.
+  - Existing live salesmen remain untouched (`SM-LHE-01` / `EMP-001` and
+    `SM-KHI-01` / `EMP-002`, both `user_id = NULL`).
+  - Existing scheme claim (`SCH-CLM-104725-74`, claimed 1300.00, REGISTERED)
+    and any historical variances remain untouched as mandated.
+
+--------------------------------------------------------------------------------
+20. ACCOUNTING, INVENTORY, RLS & RBAC INTEGRITY CHECKS
+--------------------------------------------------------------------------------
+Accounting & Stock Invariants:
+  - GL Line Debit - Credit Diff : 0.00
+  - GL Header Debit - Credit Diff: 0.00
+  - Unbalanced Journal Entries  : 0
+  - Negative Inventory Balances : 0
+  - Negative Distributor Stock  : 0
+  - Distributor Stock Movements Reconciliation:
+      * SFA-2609-K : bal_qty=7.000,   mov_sum=7.000,   diff=0.000
+      * TPL-2611-A : bal_qty=576.000, mov_sum=576.000, diff=0.000
+
+PostgreSQL RLS Catalog:
+  - Total Public Tables         : 141
+  - ENABLE + FORCE RLS Tables   : 134 (0 dropped, 0 weakened)
+  - Non-RLS Global Tables       : 7 (`companies`, `organizations`, `permissions`,
+                                    `role_permissions`, `roles`, `user_roles`,
+                                    `users`)
+  - Dual-Var `tenant_isolation` : 134/134 (`qual_both=134`, `wc_both=134`)
+
+13-Role Permission Matrix (Exact Match to Pre-1.3 Baseline):
+  - SUPER_ADMIN       : 256    - GENERAL_MANAGER   : 93
+  - GROUP_ADMIN       : 256    - ACCOUNTANT        : 71
+  - COMPANY_ADMIN     : 256    - WAREHOUSE_MANAGER : 59
+  - BRANCH_MANAGER    : 118    - PURCHASE_MANAGER  : 39
+  - REGIONAL_MANAGER  : 113    - SALESMAN          : 25
+  - SALES_MANAGER     : 98     - DISTRIBUTOR       : 23
+  - CUSTOMER          : 15
+
+--------------------------------------------------------------------------------
+21. HONEST DISCLOSURE OF UNVERIFIED / STAGING-ONLY ITEMS
+--------------------------------------------------------------------------------
+1. Interactive Browser Google Sign-In & OrgUsersView UI Click-Through:
+   - Requires real human browser session with live Firebase Google OAuth popup.
+   - TypeScript types, Vite bundle compilation, and all underlying REST APIs
+     (`/users`, `/users/linking-options`, `/users/assign-role`,
+     `/employees/:id/link-user`) are verified end-to-end.
+2. Live Firebase Token Revocation API Lookup (`verifyIdToken(token, true)`):
+   - Host preview runtime lacks `identitytoolkit.googleapis.com` IAM access for
+     project `level-cosmos-5g33w`. Code enforces revocation when
+     `FIREBASE_CHECK_REVOKED=true` or `GOOGLE_APPLICATION_CREDENTIALS` is set.
+3. Multi-Instance Distributed Rate Limiting:
+   - Current limiter is bounded & pruned per Node.js process (`MAX_RATE_ENTRIES=10,000`).
+     Horizontal multi-instance scaling requires Redis or Cloud Armor in production.
+4. Real Staging Onboarding of Distributor, Customer & Salesman Accounts:
+   - Live salesmen (`SM-LHE-01`, `SM-KHI-01`) remain unlinked pending real
+     staging/production user provisioning.
+
+--------------------------------------------------------------------------------
+22. PRE-PRODUCTION DEPLOYMENT CHECKLIST
+--------------------------------------------------------------------------------
+  [ ] Provision dedicated Firebase Admin service account with Identity Toolkit
+      read permission on project `level-cosmos-5g33w`.
+  [ ] Set `FIREBASE_CHECK_REVOKED=true` in production environment variables.
+  [ ] Set strong `PAYMENT_GATEWAY_WEBHOOK_SECRET` in production secrets manager.
+  [ ] Perform manual browser QA of Google Sign-In popup and `OrgUsersView`
+      Assign Role (Distributor/Customer) + Link Salesman/Employee modals.
+  [ ] Link real staging/production accounts for distributors, customers, and
+      existing salesmen (`SM-LHE-01`, `SM-KHI-01`) via the new UI/API controls.
+  [ ] Review and reconcile historical test-named records & scheme variance in a
+      separate accounting-approved change window (outside Phase 1.3).
+  [ ] Configure Cloud Armor or Redis-backed rate limiting before scaling >1 pod.
+
+--------------------------------------------------------------------------------
+23. RISK RATING SUMMARY (PRE-1.3 VS. POST-1.3)
+--------------------------------------------------------------------------------
+  Finding  Pre-1.3 Severity   Post-1.3 Status               Residual Risk
+  ---------------------------------------------------------------------------
+  F-01     CRITICAL           FIXED & VERIFIED              Low (SUPER_ADMIN only)
+  F-02     HIGH               FIXED & VERIFIED              Low
+  F-03     HIGH               FIXED & VERIFIED              Low
+  F-04     HIGH               FIXED & VERIFIED              Low
+  F-05     MEDIUM-HIGH        FIXED & VERIFIED              Low (UI QA pending)
+  F-06     MEDIUM             FIXED & VERIFIED              Low
+  F-07     MEDIUM             FIXED & VERIFIED              Low
+  AUTH-UID MEDIUM             FIXED & VERIFIED              Low
+  AUTH-REV MEDIUM             FIXED — NOT FULLY VERIFIED    Low once IAM enabled
+  HEADERS  LOW-MEDIUM         FIXED & VERIFIED              Low
+  RATELIM  LOW-MEDIUM         FIXED & VERIFIED              Low (single instance)
+  CSV      LOW-MEDIUM         FIXED & VERIFIED              Low
+
+--------------------------------------------------------------------------------
+24. PRODUCTION READINESS RECOMMENDATION
+--------------------------------------------------------------------------------
+Status: READY FOR CONTROLLED STAGING & PILOT PRODUCTION DEPLOYMENT
+        (subject to Section 22 environment configuration & interactive browser QA).
+
+All verified security isolation, cost-data protection, permission-escalation,
+notification IDOR, error-handling, fail-closed salesman scoping, and account-
+linking defects from Phase 1.2 are resolved and backed by 8/8 passing automated
+test suites, clean TypeScript/Vite builds, and intact GL/inventory/RLS invariants.
+
+--------------------------------------------------------------------------------
+25. PHASE BOUNDARY CONFIRMATION
+--------------------------------------------------------------------------------
+Phase 1.3 is COMPLETE. No Phase 2 features (Distributor Management expansion,
+Salesman Management expansion, or Android application development) have been
+started. Execution stops here pending user review and authorization.
+================================================================================
+END OF PHASE 1.3 SECURITY HARDENING REMEDIATION REPORT
+================================================================================

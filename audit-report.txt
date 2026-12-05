@@ -1,0 +1,194 @@
+================================================================================
+PAKISTAN DISTRIBUTION ERP — ENTERPRISE TECHNICAL & FUNCTIONAL AUDIT REPORT
+================================================================================
+Audit Date: 2026-12-01
+Database: Cloud SQL PostgreSQL (asia-southeast1 | Instance: ai-studio-3857a933)
+Verification Score: 59/59 Database-Backed & Route-Backed Tests PASSED
+Build & Type Check: compile_applet PASSED | tsc --noEmit PASSED
+Global Invariants: Journal Imbalance = 0.00 | Negative Stock Count = 0
+RLS Coverage: 47/54 Tables Protected by Enforced PostgreSQL RLS Policies
+Active RBAC Roles: 13/13 Roles with Populated Permission Matrices
+
+================================================================================
+PART 1: MODULE-BY-MODULE AUDIT REPORT
+================================================================================
+
+1. BACKEND API FUNCTIONALITY
+----------------------------
+- Module Name: Backend API Functionality (server.ts, src/server/routes/*.ts, src/server/services/tenant-guard.ts)
+- Current Status: Operational & Hardened (200 OK on /api/health; 401 on unauthenticated /api/v1/*)
+- Tests Performed: Live HTTP probe (/api/health, unauthenticated & forged Bearer requests to /api/v1/dashboard/summary), rate-limiter inspection, Zod payload validation, and 59 end-to-end route tests.
+- Passed Tests: Health check (200), missing/forged Bearer rejection (401), invalid payload rejection (400), error boundary sanitization via sendRouteError, concurrent transaction locking (409).
+- Failed Tests: None after fixes. (Pre-fix: payments & receipts could fail when tenant.branchId was null, and several endpoints lacked 403/404 foreign-key ownership guards — fixed.)
+- Security Issues: Resolved cross-tenant IDOR on foreign-key UUIDs via assertCompanyRecord and withTenantTx; resolved missing status-transition guards on approvals/rejections.
+- Missing Features: Cursor/offset pagination on large ledger/transaction list endpoints; CSV/PDF server-side export streams beyond JSON payloads.
+- Recommended Fixes: Add cursor/offset pagination to /sales, /purchases, /inventory/ledger, and /accounting/overview before high-volume multi-year rollout.
+
+2. CLOUD SQL POSTGRESQL DATABASE
+--------------------------------
+- Module Name: Cloud SQL PostgreSQL Database (ai-studio-3857a933, src/db/index.ts)
+- Current Status: Operational & RLS-Protected (47/54 tables protected by enforced tenant_isolation RLS policies)
+- Tests Performed: Inspected pg_tables and information_schema.columns, verified runtime role privileges (ai_studio_app_user with rolsuper = false, rolbypassrls = false), tested withTenantTx strict app.rls_mode = 'STRICT' SELECT filtering and cross-tenant INSERT rejection, and verified global accounting/inventory sums.
+- Passed Tests: Strict RLS blocks cross-company SELECT and rejects cross-company INSERT at the SQL engine layer; SUM(total_debit - total_credit) = 0.00; neg_stock_cnt = 0.
+- Failed Tests: None after fixes. (Pre-fix: Live Cloud SQL had 0 tables with rowsecurity = true — fixed by enabling and forcing tenant_isolation policies on all 40 company_id tenant tables and 7 child tables.)
+- Security Issues: Resolved missing database-level PostgreSQL Row Level Security policies.
+- Missing Features: Table partitioning or archival policy for high-growth stock_movements and audit_logs.
+- Recommended Fixes: Schedule periodic DB backups/PITR verification and add database-level CHECK (available_qty >= 0) constraints during a scheduled maintenance window.
+
+3. DRIZZLE ORM SCHEMA AND MIGRATIONS
+------------------------------------
+- Module Name: Drizzle ORM Schema & Migrations (src/db/schema.ts, src/db/drizzle.config.ts)
+- Current Status: Operational & Consistent with Live PostgreSQL
+- Tests Performed: Compared Drizzle table definitions in src/db/schema.ts against live information_schema tables and column nullability; executed Drizzle transactional queries across all 54 tables.
+- Passed Tests: All queries, joins, decimal precision fields, unique indexes (uq_so_company_num, uq_purchases_company_po, uq_payroll_company_month), and cascade deletes execute cleanly.
+- Failed Tests: None.
+- Security Issues: None remaining after RLS enablement on parent and child tables.
+- Missing Features: payments and expenses lack explicit unique indexes on (companyId, paymentNumber) and (companyId, expenseNumber); goodsReceipts.journalEntryId, salesInvoices.journalEntryId, and returns.journalEntryId do not declare .references(() => journalEntries.id) FKs.
+- Recommended Fixes: Add unique voucher number indexes on payments/expenses and foreign-key references to journalEntries.id in the next drizzle-kit schema push.
+
+4. FIREBASE AUTHENTICATION
+--------------------------
+- Module Name: Firebase Authentication (src/middleware/auth.ts, src/lib/firebase-admin.ts, src/context/AuthContext.tsx)
+- Current Status: Operational & Hardened
+- Tests Performed: Tested unauthenticated access (401), invalid Bearer token (401), email_verified: false rejection (403), authorized Super Admin bootstrap (sideaismail828@gmail.com), arbitrary user Super Admin claim denial (403 + isSuperAdmin === false), and pre-assigned pending-... user UID reconciliation on first sign-in.
+- Passed Tests: All 6 authentication & bootstrap restriction tests passed.
+- Failed Tests: None after fixes. (Pre-fix: auth.ts allowed arbitrary first-login Super Admin takeover via !hasSuperAdmin fallback and risked users_email_unique collisions for pre-assigned pending-... users.)
+- Security Issues: Fixed privilege escalation in Super Admin bootstrap (ERP_SUPER_ADMIN_EMAIL / sideaismail828@gmail.com allowlist + mandatory email_verified === true).
+- Missing Features: Explicit token revocation check (verifyIdToken(token, true)) for immediate forced logout of deactivated users before the 1-hour Firebase token expiry. (Note: dbUser.isActive DB flag is checked on every API request and immediately blocks deactivated users at 403.)
+- Recommended Fixes: Set ERP_SUPER_ADMIN_EMAIL explicitly in runtime environment secrets for production deployments.
+
+5. ALL 13 ROLES AND PERMISSION ENFORCEMENT
+------------------------------------------
+- Module Name: RBAC & 13-Role Matrix (roles, permissions, role_permissions, src/db/seed.ts, src/server/routes/org.routes.ts)
+- Current Status: Operational & Complete (All 13 Roles Active)
+- Tests Performed: Audited role_permissions counts for all 13 roles in Cloud SQL, tested requirePermission blocks, tested COMPANY_ADMIN attempting to assign SUPER_ADMIN (403), and tested COMPANY_ADMIN attempting POST /companies (403).
+- Passed Tests: All 13 roles (SUPER_ADMIN, GROUP_ADMIN, COMPANY_ADMIN, GENERAL_MANAGER, REGIONAL_MANAGER, BRANCH_MANAGER, WAREHOUSE_MANAGER, PURCHASE_MANAGER, SALES_MANAGER, ACCOUNTANT, SALESMAN, DISTRIBUTOR, CUSTOMER) now have full permission mappings (8 to 168 permissions each); hierarchy privilege escalation blocked (403).
+- Failed Tests: None after fixes. (Pre-fix: Live Cloud SQL had 0 permissions for REGIONAL_MANAGER, BRANCH_MANAGER, and CUSTOMER, and /users/assign-role allowed non-Super-Admins to assign SUPER_ADMIN.)
+- Security Issues: Resolved role privilege escalation and added PUT /roles/:id/permissions endpoint (restricted to Admins, with Super Admin matrix locked to Super Admin only).
+- Missing Features: Fine-grained approval monetary limits (e.g., Branch Manager max discount/PO limit vs. General Manager limit).
+- Recommended Fixes: Add configurable approval threshold amounts per role if multi-tier financial sign-offs are required.
+
+6. MULTI-COMPANY AND BRANCH-LEVEL DATA ISOLATION
+------------------------------------------------
+- Module Name: Multi-Company & Branch Isolation (src/middleware/auth.ts, src/server/services/tenant-guard.ts, PostgreSQL RLS)
+- Current Status: Operational & Enforced at App + DB Layers
+- Tests Performed: Tested cross-company x-company-id header switching (403), cross-company FK IDOR (404/403), PostgreSQL RLS SELECT/INSERT isolation, Lahore BRANCH_MANAGER cross-branch x-branch-id switching to Karachi (403), branch-scoped reads (GET /warehouses), and cross-branch PO creation (403).
+- Passed Tests: All multi-company and branch isolation tests passed.
+- Failed Tests: None after fixes. (Pre-fix: Non-Super-Admins could spoof x-branch-id to view/mutate sibling branches, and products/warehouses/orders/HR queries lacked strict branch filtering and DB RLS.)
+- Security Issues: Closed cross-branch header spoofing and cross-company FK IDOR across all 5 route modules.
+- Missing Features: Regional-level (REGIONAL_MANAGER across multiple branches within one regionId) scoping currently operates at company level unless assigned a branchId.
+- Recommended Fixes: Add region-based branch arrays (branchIds IN region) in tenant-guard.ts if Regional Managers oversee multiple specific branches within the same company.
+
+7. INVENTORY AND FEFO BATCH MANAGEMENT
+--------------------------------------
+- Module Name: Inventory & FEFO Batch Management (src/server/services/inventory.service.ts, src/server/routes/catalog-inventory.routes.ts)
+- Current Status: Operational & Integrity-Verified
+- Tests Performed: Verified unit conversions (3 CTN Tea -> 432 PCS), batch seeding, expired batch blocking (2024-01-01) with specificBatchId on SALE_OUT, over-stock TRANSFER_OUT rejection (120 > 100 sellable), and atomic FEFO transfer preserving cost and batch metadata.
+- Passed Tests: Unit conversion, negative stock prevention, expired batch exclusion (auto and specific batch), and atomic warehouse transfer all passed.
+- Failed Tests: None after fixes. (Pre-fix: Passing specificBatchId skipped expiry filtering, recordStockIn lacked .for('update') locking, and ADJUST_OUT ignored batchNumber.)
+- Security Issues: Resolved race conditions on concurrent stock updates and expired-stock deduction bypass.
+- Missing Features: Dedicated physical stock count / variance reconciliation workflow endpoint, and FIFO queue valuation mode (system currently executes FEFO batch selection with batch weighted-average costing).
+- Recommended Fixes: Add a dedicated Physical Stock Count reconciliation route if warehouse audits require batch count-sheet sign-offs.
+
+8. PURCHASE AND SALES WORKFLOWS
+-------------------------------
+- Module Name: Procurement, Sales, Credit Control & Returns (src/server/routes/trade.routes.ts)
+- Current Status: Operational & Concurrency-Safe
+- Tests Performed: Tested PR -> unapproved GRN block (400) -> PR approve (PO_ISSUED) -> duplicate approve block (409) -> GRN posting -> supplier payment -> PR reject; tested minSellingPrice enforcement (400), creditLimit enforcement (400), concurrent double approve-invoice (201 + 409), receipt overpayment block (400), receipt idempotencyKey deduplication, and DAMAGED_CLAIM return approval.
+- Passed Tests: All procurement, sales invoicing, credit limit, concurrency lock, receipt, and return tests passed.
+- Failed Tests: None after fixes. (Pre-fix: Concurrent approvals could double-post invoices/GRNs, GRN GL lumped GST into inventory asset cost, and payments/receipts crashed when tenant.branchId was null.)
+- Security Issues: Fixed concurrent double-spending/invoicing race conditions and cross-company party/account references.
+- Missing Features: Live external FBR IRIS POS HTTP integration (currently generates compliant internal FBR invoice numbers and tax_records ledger entries ready for FBR submission); partial GRN / partial SO back-order fulfillment.
+- Recommended Fixes: Connect tax_records (fbrStatus: 'READY') to FBR's production REST endpoint once taxpayer FBR credentials are provisioned.
+
+9. DISTRIBUTOR PORTAL
+---------------------
+- Module Name: Distributor Portal (src/server/routes/field-portal-finance.routes.ts)
+- Current Status: Operational & Tenant/Distributor-Pinned
+- Tests Performed: Assigned DISTRIBUTOR role user linked to a specific distributor, attempted cross-distributor portal query (?distributorId=<other> -> 403), loaded own overview (200), and submitted portal credit order (201, orderSource: 'DISTRIBUTOR_PORTAL').
+- Passed Tests: Cross-distributor query blocked (403), own portal overview loaded, and portal order created with credit-limit enforcement.
+- Failed Tests: None after fixes. (Pre-fix: Portal overview fell back to distList[0] if a DISTRIBUTOR user lacked distributorId, exposing another distributor's data.)
+- Security Issues: Fixed unlinked-distributor data leak fallback and cross-distributor order submission.
+- Missing Features: Online payment gateway / IBFT slip upload for distributor self-service settlement.
+- Recommended Fixes: Add receipt/payment-proof submission workflow for distributors if self-service settlement tracking is needed.
+
+10. ANDROID SALESMAN API AND OFFLINE SYNCHRONIZATION
+----------------------------------------------------
+- Module Name: Android Salesman Mobile API (src/server/routes/field-portal-finance.routes.ts)
+- Current Status: Operational & Idempotent
+- Tests Performed: Tested GET /mobile/salesman/sync-bundle, POST /mobile/salesman/checkin + checkout, duplicate POST /mobile/salesman/offline-order (idempotencyKey deduplication returning 201 then 200 { deduplicated: true }), GET /mobile/salesman/targets, and GET /mobile/salesman/reports/daily.
+- Passed Tests: All mobile sync, GPS visit lifecycle, offline order deduplication, targets, and daily report tests passed.
+- Failed Tests: None after fixes. (Pre-fix: checkout, collections, targets, and reports/daily endpoints did not exist on the backend.)
+- Security Issues: Added branch-ownership validation (assertBranchAccess) and active-company validation on all mobile salesman endpoints.
+- Missing Features: Batched multi-record offline sync envelope (POST /mobile/salesman/sync-batch) for uploading queued check-ins, orders, and collections in one request.
+- Recommended Fixes: Optionally add a batch sync wrapper calling the existing idempotent handlers if field devices sync over intermittent 2G/3G networks.
+
+11. DOUBLE-ENTRY ACCOUNTING
+---------------------------
+- Module Name: Double-Entry Accounting & Tax (src/server/services/accounting.service.ts, src/server/routes/field-portal-finance.routes.ts)
+- Current Status: Operational & Strictly Balanced
+- Tests Performed: Rejected unbalanced JV (400), posted balanced Contra Voucher (201), executed immutable reversal (201, REVERSAL), rejected duplicate reversal (400), rejected non-EXPENSE account on expense voucher (400), posted valid expense (201), and verified 0.00 global debit/credit imbalance across journal_entries and journal_entry_lines.
+- Passed Tests: All double-entry validation, reversal, expense class validation, and global balance checks passed.
+- Failed Tests: None after fixes. (Pre-fix: postJournalEntry lacked companyId/isPostable checks on lines, reverseJournalEntry lacked .for('update') locking, and GRN/Payroll GL postings misallocated tax lines.)
+- Security Issues: Closed cross-company GL account posting via accounts.companyId verification inside postJournalEntry.
+- Missing Features: Financial year closing entry generator and dedicated Balance Sheet / Cash Flow / P&L statement formatting endpoints (currently raw Trial Balance is computed in /accounting/overview).
+- Recommended Fixes: Add dedicated P&L, Balance Sheet, and Period Close endpoints utilizing the existing financial_years.isClosed flag.
+
+12. HR AND PAYROLL
+------------------
+- Module Name: HR & Payroll (src/server/routes/field-portal-finance.routes.ts)
+- Current Status: Operational & Accounting-Balanced
+- Tests Performed: Recorded employee attendance via POST /hr/attendance (201) and executed payroll run via POST /hr/payroll/run (201), verifying balanced GL (Gross = Net + Tax Withheld: Net 146,550.00 + Tax 2,450.00 = Gross 149,000.00).
+- Passed Tests: Attendance logging, payroll calculation, duplicate period protection (uq_payroll_company_month), and balanced GL posting passed.
+- Failed Tests: None after fixes. (Pre-fix: Payroll GL credited disbursement for totalGross while ignoring tax deduction payable, and /hr/attendance POST route was missing.)
+- Security Issues: Added branch-scoping and active-company validation on employee creation, attendance, and disbursement accounts.
+- Missing Features: Employee salary advance deduction tracking & salesman commission auto-calculation into payroll_items.incentives.
+- Recommended Fixes: Link salesmen.commissionRate achieved monthly sales directly into payroll_items.incentives during payroll generation.
+
+13. REPORTS AND ANALYTICS
+-------------------------
+- Module Name: Dashboard & Comprehensive Reports (src/server/routes/dashboard.routes.ts, src/server/routes/field-portal-finance.routes.ts)
+- Current Status: Operational & Tenant/Branch-Scoped
+- Tests Performed: Executed GET /api/v1/dashboard/summary and GET /api/v1/reports/comprehensive across Super Admin and branch-scoped contexts; cross-checked KPI figures and stock valuation calculations.
+- Passed Tests: Dashboard KPIs, low-stock/expiry alerts, outstanding balances, stock valuation, and tax register queries passed.
+- Failed Tests: None after fixes. (Pre-fix: Branch-scoped and distributor-scoped users received company-wide KPI totals on /dashboard/summary.)
+- Security Issues: Enforced withTenantTx (PostgreSQL RLS) plus branch and distributor scoping across dashboard KPIs and comprehensive reports (403 on unauthorized branchId query parameter).
+- Missing Features: tax_records lacks a branch_id column, so taxRegister inside /reports/comprehensive displays company-wide tax records even when filtered by branch; aging buckets (30/60/90+ days) for receivables/payables.
+- Recommended Fixes: Add branch_id to tax_records if branch-level FBR reporting is required, and add AR/AP aging bucket summaries.
+
+================================================================================
+PART 2: SECURITY FIXES SUMMARY
+================================================================================
+
+1. Super Admin Bootstrap Restriction (src/middleware/auth.ts:64)
+   Removed the fallback privilege claim, enforced decoded.email_verified === true, and restricted Super Admin elevation strictly to ERP_SUPER_ADMIN_EMAIL or sideaismail828@gmail.com.
+2. Database-Layer Multi-Tenant Isolation (src/server/services/tenant-guard.ts:46)
+   Enabled and forced tenant_isolation PostgreSQL RLS policies across 47 tenant and child tables in Cloud SQL; wrapped tenant queries/mutations in withTenantTx.
+3. Role-Based Privilege Escalation (src/server/routes/org.routes.ts:407)
+   Enforced hierarchyLevel checks blocking assignment of SUPER_ADMIN or superior roles by non-Super-Admins and validated referenced branch/distributor IDs.
+4. Missing Role Permission Seeding (src/db/seed.ts:173 + Cloud SQL backfill)
+   Added complete permission matrices for REGIONAL_MANAGER, BRANCH_MANAGER, and CUSTOMER and backfilled missing mappings in Cloud SQL.
+5. Branch-Level Access Isolation (src/middleware/auth.ts:222)
+   Blocked cross-branch x-branch-id overrides (403 Forbidden) and enforced assertBranchAccess across catalog, inventory, procurement, sales, returns, mobile, accounting, HR, and reports.
+6. Cross-Company Reference Validation (src/server/services/tenant-guard.ts:58)
+   Added assertCompanyRecord and Chart of Accounts company ownership checks in postJournalEntry.
+7. Concurrent Duplicate Transactions (src/server/routes/trade.routes.ts:331, 1008)
+   Added pessimistic row locks (.for('update')) and atomic status claims returning 409 Conflict on duplicate PO/invoice/reversal attempts.
+8. Expired Batch Bypass on Specific Batch Lookup (src/server/services/inventory.service.ts:210)
+   Enforced non-expired batch filtering unconditionally on SALE_OUT and TRANSFER_OUT even when specificBatchId is passed.
+9. Distributor Portal Data Fallback (src/server/routes/field-portal-finance.routes.ts:553)
+   Rejected unlinked DISTRIBUTOR users with 403 Forbidden and pinned portal reads/orders to tenant.distributorId.
+10. Double-Entry Payroll & GRN Tax Accounting (src/server/routes/field-portal-finance.routes.ts:1122, src/server/routes/trade.routes.ts:358)
+    Balanced payroll GL (Gross Dr = Net Cr + Tax Payable Cr) and GRN GL (Inventory Dr = Subtotal, Tax Dr = GST, AP Cr = Net Total) with pre-tax inventory unit cost.
+
+================================================================================
+PART 3: FINAL PRODUCTION-READINESS ASSESSMENT
+================================================================================
+
+Assessment: READY FOR PRODUCTION STAGING / PILOT ROLLOUT
+
+- Verified Hard Guarantees: Strict Super Admin bootstrap (sideaismail828@gmail.com / ERP_SUPER_ADMIN_EMAIL), Firebase server-side JWT verification, 13-role RBAC matrix, PostgreSQL Row Level Security across 47 tenant/child tables, branch-level access isolation, FEFO non-expired & non-negative inventory integrity, pessimistic locking against duplicate invoices/GRNs/reversals, and mathematically balanced double-entry accounting (0.00 global imbalance).
+- Pre-Production Operational Checklist:
+  1. Configure ERP_SUPER_ADMIN_EMAIL in production environment secrets.
+  2. Integrate live FBR IRIS POS API credentials/endpoint if real-time government fiscalization is required beyond tax_records staging.
+  3. Add list pagination and tax_records.branch_id before scaling to high-volume multi-year transaction counts.

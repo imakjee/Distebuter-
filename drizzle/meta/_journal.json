@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796459600000,
+      "tag": "0001_phase1_security_rls_and_customer_scope",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,737 @@
+================================================================================
+PHASE 1 — INDEPENDENT SECURITY VERIFICATION AUDIT REPORT
+================================================================================
+
+Project:              Pakistan National Multi-Company Distribution ERP
+Audit Date:           2026-12-05
+Report Generated:     2026-12-05 01:29 PST
+Audit Mode:           Strictly Read-Only Verification
+Comparison Baseline:  phase1-security-remediation-report-2026-12-05.txt
+Overall Verdict:      PARTIAL — CORE PHASE 1 & DATABASE RLS VERIFIED;
+                      REMAINING SECONDARY-ENDPOINT GAPS IDENTIFIED
+
+Note on File Creation:
+No source code, database schema, migrations, permissions, configurations,
+existing reports, or database records were modified during the audit. This new
+plain-text report file was created afterward solely at the user's explicit
+request.
+
+================================================================================
+1. EXECUTIVE SUMMARY
+================================================================================
+
+The database-level Phase 1 remediation — specifically ENABLE and FORCE ROW
+LEVEL SECURITY, parent-join tenant_isolation policies across all 14 child
+tables, the user_roles.customer_id foreign key, and core endpoint scoping — is
+genuinely implemented and verified live against Cloud SQL PostgreSQL as
+non-superuser ai_studio_app_user (rolsuper = false, rolbypassrls = false).
+
+However, independent source-code inspection and non-destructive runtime GET
+probes uncovered material discrepancies compared to the Phase 1 completion
+report:
+
+  1. Secondary API endpoints still leak cross-distributor, cross-customer, and
+     cost/inventory data:
+       - GET /api/v1/dashboard/summary
+       - GET /api/v1/logistics/overview
+       - GET /api/v1/van-sales/overview
+       - GET /api/v1/routes
+       - GET /api/v1/routes/visits/list
+       - GET /api/v1/recovery/targets
+       - GET /api/v1/recovery/reports/daily-collections
+       - GET /api/v1/products
+       - GET /api/v1/barcode/overview
+       - POST /api/v1/recovery/credit-releases & /recovery/followups
+
+  2. One unfiltered child-table Drizzle query remains:
+       - payrollItems in src/server/routes/field-portal-finance.routes.ts:912
+       (Contradicts Phase 1 report claim that zero remain; mitigated at DB
+       layer by STRICT RLS inside withTenantTx.)
+
+  3. Database RBAC grants remain broader than route-level restrictions:
+       - DISTRIBUTOR still holds accounting:view and accounting:print in DB.
+       - SALESMAN still holds logistics:view/print, barcode:view, and
+         warehouses:view in DB.
+
+  4. Parent vs. child RLS fallback asymmetry:
+       - The 14 new child policies check BOTH app.company_id and
+         app.current_company_id in the PERMISSIVE fallback clause.
+       - The 120 pre-existing parent-table policies check ONLY
+         app.current_company_id.
+
+================================================================================
+2. LIVE ENVIRONMENT SNAPSHOT
+================================================================================
+
+PostgreSQL App Role:
+  current_user = ai_studio_app_user
+  rolsuper     = false
+  rolbypassrls = false
+
+Companies in DB (3):
+  - CRESCENT-FMCG     (db8b702b-c8bb-4b90-9da0-79d723663435)
+    Crescent FMCG Distribution
+  - ALSHIFA-PHARMA    (07d32cef-3193-4f98-aae0-b2a9516fabf6)
+    Al-Shifa Pharma Logistics
+  - ALIEN-CLM-427826  (7db6a1aa-51aa-4db2-8446-3d71b4b58de5)
+    Alien Corp 427826
+
+Distributors in DB (4 — all in CRESCENT-FMCG):
+  - DST-LHE-01        (54bfd609-39c6-4393-988b-e6390e0e52e1, branch d72df9cf...)
+    Al-Fatah Enterprises Lahore
+  - DIST-CLM1-427826  (835b5370-bffe-448e-90f7-f2685e914757, branch d72df9cf...)
+    Test Claims Dist 1
+  - DIST-CLM2-427826  (435ef619-03ad-49b2-96e2-e0a63494501e, branch d72df9cf...)
+    Test Claims Dist 2
+  - DST-KHI-01        (6b374615-d644-4e03-bc22-1a0266df0947, branch 6c59b0a8...)
+    Mehran Trading Syndicate
+
+Customers in DB (3 — all in CRESCENT-FMCG):
+  - RET-LHE-101       (27b19509-da13-4b2f-b9a2-13206e9d8e7b -> DST-LHE-01)
+    Madina Cash & Carry
+  - CUST-CLM-427826   (29dd21cd-f661-4685-a7a6-6ec0528afe70 -> DIST-CLM1-427826)
+    Test Retailer Kiryana
+  - RET-KHI-204       (8ad8d114-1206-4602-a59f-839df263fef0 -> DST-KHI-01)
+    Bismillah General Store
+
+Salesmen in DB (2):
+  - SM-LHE-01 (employees.user_id = null)
+  - SM-KHI-01 (employees.user_id = null)
+
+Users in DB (1):
+  - sideaismail828@gmail.com (is_super_admin = true, 1 user_roles row)
+
+================================================================================
+3. VERIFICATION SUMMARY MATRIX (12 ITEMS)
+================================================================================
+
+ #  | Verification Item                           | Status
+----+---------------------------------------------+-----------------------------
+ 1  | Cross-distributor salesman isolation        | PARTIAL
+ 2  | Distributor inventory & cost-data isolation | PARTIAL
+ 3  | Customer-level transaction isolation        | PARTIAL
+ 4  | All 14 child-table RLS policies             | PASS
+ 5  | ENABLE & FORCE ROW LEVEL SECURITY settings  | PASS
+ 6  | Parent-join tenant isolation policies       | PASS
+ 7  | All 7 previously unfiltered child queries   | PARTIAL
+ 8  | Scheme reservation transaction atomicity    | PARTIAL (Code PASS; read-only)
+ 9  | Firebase Auth & tenant-context resolution   | PARTIAL (401 PASS; no live JWT)
+ 10 | Existing 13-role permission integrity       | PASS
+ 11 | Customer account linking (CUSTOMER users)   | PASS (Schema) / N/A (0 users)
+ 12 | CLI & seed-script RLS fallback behaviour    | PASS (Residual risk noted)
+
+Evidence Channels Per Item:
+  Item 1:  Source Code [YES] | Live DB [YES] | Runtime API [Read-only GET]
+  Item 2:  Source Code [YES] | Live DB [YES] | Runtime API [Read-only GET]
+  Item 3:  Source Code [YES] | Live DB [YES] | Runtime API [Read-only GET]
+  Item 4:  Source Code [YES] | Live DB [YES — Matrix + DML rollback] | API [N/A]
+  Item 5:  Source Code [YES] | Live DB [YES — pg_class] | API [N/A]
+  Item 6:  Source Code [YES] | Live DB [YES — pg_policies + rollback] | API [N/A]
+  Item 7:  Source Code [YES] | Live DB [N/A] | API [N/A]
+  Item 8:  Source Code [YES] | Live DB [Not re-mutated] | API [Not re-run]
+  Item 9:  Source Code [YES] | Live DB [YES] | Runtime API [Live 401 gate]
+  Item 10: Source Code [YES] | Live DB [YES — 256 perms] | API [N/A]
+  Item 11: Source Code [YES] | Live DB [YES — Schema + rows] | API [Unlinked 403]
+  Item 12: Source Code [YES] | Live DB [YES — 134/134 policies] | API [N/A]
+
+================================================================================
+4. DETAILED ITEM-BY-ITEM FINDINGS
+================================================================================
+
+--------------------------------------------------------------------------------
+ITEM 1: Cross-Distributor Salesman Isolation — [PARTIAL]
+--------------------------------------------------------------------------------
+Source-Code Inspection:
+  - tenant-guard.ts implements resolveAuthenticatedSalesman,
+    assertSalesmanDistributorAccess, assertSalesmanCustomerAccess, and
+    filterCustomersForSalesman.
+  - Core Phase 1 routes (/customers, /sales, /sales-orders, /receipts,
+    /returns, /channels/secondary/*, /mobile/salesman/*, /salesmen,
+    /recovery/ledger, /bi/overview) apply these guards.
+  - Remaining unguarded routes found in source code:
+    * src/server/routes/warehouse-logistics.routes.ts:75-464
+      (GET /api/v1/logistics/overview) — checks distScoped and custScoped,
+      omits SALESMAN.
+    * src/server/routes/dashboard.routes.ts:64-307
+      (GET /api/v1/dashboard/summary) — does not pin SALESMAN to own
+      distributorId/salesmanId; accepts arbitrary ?distributorId= / ?salesmanId=
+      filters within the branch.
+    * src/server/routes/van-sales.routes.ts:160-255
+      (GET /api/v1/van-sales/overview) — branch-only filter (branchCond);
+      computes stockValue from weightedAvgCost.
+    * src/server/routes/routes-beats.routes.ts:300, 743
+      (GET /api/v1/routes, GET /api/v1/routes/visits/list) — return all branch
+      routes/visits across all salesmen/distributors (only GET /routes/:id
+      calls assertSalesmanAccess).
+    * src/server/routes/barcode.routes.ts:64-165
+      (GET /api/v1/barcode/overview) — branch-only filtering on warehouses,
+      scan logs, cartons, plus global users list lookup.
+    * src/server/routes/recovery-credit.routes.ts:1058, 1299, 1854, 2061
+      (POST /recovery/credit-releases, POST /recovery/followups,
+      GET /recovery/targets, GET /recovery/reports/daily-collections) — only
+      assertBranchAccess / effectiveBranchId; no distributor or salesman
+      ownership enforcement.
+
+Live Database Verification:
+  - SALESMAN holds logistics:view, logistics:print, van_sales:view,
+    van_sales:create, routes:view, barcode:view, dashboard:view,
+    warehouses:view, recovery:create, recovery:view.
+  - Both seeded salesmen (SM-LHE-01, SM-KHI-01) currently have
+    employees.user_id = null.
+
+Runtime API Testing (Read-Only GET Probes):
+  - Unlinked SALESMAN -> GET /api/v1/customers:
+      status = 403 (PASS — fails closed)
+  - SALESMAN -> GET /api/v1/logistics/overview:
+      status = 200, batches = 5, hasUnitCost = true, custs = 2 (both Lahore
+      distributors' customers), dists = 3 (all 3 Lahore distributors).
+      [LEAK CONFIRMED — HIGH RISK]
+  - SALESMAN -> GET /api/v1/dashboard/summary:
+      status = 200, totalStockValue = 917600 (branch-wide warehouse stock
+      value), plus company grossProfit, netProfit, totalPurchases,
+      totalCustomers, activeDistributors.
+      [LEAK CONFIRMED — HIGH RISK]
+  - SALESMAN -> GET /api/v1/van-sales/overview:
+      status = 200, custs = 2 (cross-distributor), hasStockVal = true.
+      [LEAK CONFIRMED — HIGH RISK]
+  - SALESMAN -> GET /api/v1/routes:
+      status = 200, count = 4 (all branch routes).
+      [LEAK CONFIRMED — MEDIUM-HIGH RISK]
+  - SALESMAN -> GET /api/v1/routes/visits/list:
+      status = 200, count = 13 (all branch visits).
+      [LEAK CONFIRMED — MEDIUM-HIGH RISK]
+
+Note: Earlier regression run (scripts/test-phase1-security.ts) reported 15/15
+passed on core routes, but was NOT re-executed during this strictly read-only
+audit because it inserts and deletes temporary database rows.
+
+--------------------------------------------------------------------------------
+ITEM 2: Distributor Inventory & Cost-Data Isolation — [PARTIAL]
+--------------------------------------------------------------------------------
+Source-Code Inspection:
+  - src/server/routes/accounting.routes.ts:60 explicitly blocks DISTRIBUTOR and
+    CUSTOMER via router.use('/accounting', ...) with HTTP 403 (despite
+    DISTRIBUTOR holding accounting:view & accounting:print in role_permissions).
+  - GET /api/v1/logistics/overview and /channels/primary|secondary/overview omit
+    weightedAvgCost and company warehouse stock batches for DISTRIBUTOR.
+  - Remaining gaps identified:
+    * tenant-guard.ts:15: isBranchScopedRole includes ONLY
+      ['BRANCH_MANAGER', 'WAREHOUSE_MANAGER', 'SALESMAN'] — DISTRIBUTOR is
+      excluded, widening branch-scoped fallback routes to company scope.
+    * src/server/routes/dashboard.routes.ts:87, 112-193:
+      distScoped = ... && Boolean(tenant.distributorId) fails OPEN when
+      distributorId is null (exposing all company sales/distributors/customers/
+      stock). Even for linked distributors, returns company-wide
+      inventory_balances.available_qty * weighted_avg_cost, grossProfit, COGS,
+      lowStockAlerts, expiringProducts, totalExpenses, netProfit, totalPurchases.
+    * src/server/routes/catalog-inventory.routes.ts:55-65 (GET /api/v1/products):
+      returns raw products rows including purchasePrice.
+    * src/server/routes/recovery-credit.routes.ts:1854, 2061:
+      GET /recovery/targets and GET /recovery/reports/daily-collections lack
+      distributorId scoping (and are company-wide for DISTRIBUTOR).
+
+Runtime API Testing (Read-Only GET Probes):
+  - dist1 -> GET /api/v1/inventory/balances:
+      status = 200, count = 1, allOwn = true, hasWac = false (PASS)
+  - Unlinked DISTRIBUTOR -> GET /api/v1/inventory/balances:
+      status = 403 (PASS)
+  - COMPANY_ADMIN (control) -> GET /api/v1/inventory/balances:
+      count = 7, hasWac = true (PASS)
+  - dist1 -> GET /api/v1/inventory/ledger:
+      status = 200, hasCost = false (PASS)
+  - dist1 -> GET /api/v1/inventory/transfers:
+      status = 403 (PASS)
+  - dist1 -> GET /api/v1/dashboard/summary:
+      status = 200, totalStockValue = 1011244 (company-wide across all
+      branches), grossProfit = 60556.95 (reveals company COGS).
+      [LEAK CONFIRMED — HIGH RISK]
+  - dist1 -> GET /api/v1/recovery/targets:
+      status = 200, no distributorId or branch filter.
+      [LEAK CONFIRMED — MEDIUM-HIGH RISK]
+  - dist1 -> GET /api/v1/recovery/reports/daily-collections:
+      status = 200, no distributorId or branch filter.
+      [LEAK CONFIRMED — MEDIUM-HIGH RISK]
+  - GET /api/v1/products:
+      status = 200, hasPurchasePrice = true.
+      [LEAK CONFIRMED — MEDIUM RISK]
+
+--------------------------------------------------------------------------------
+ITEM 3: Customer-Level Transaction Isolation — [PARTIAL]
+--------------------------------------------------------------------------------
+Source-Code Inspection:
+  - Core transactional read routes scope CUSTOMER by tenant.customerId and fail
+    closed (403) when unlinked.
+  - Gaps identified:
+    * dashboard.routes.ts:64-307 does not filter CUSTOMER (and CUSTOMER is not
+      in isBranchScopedRole).
+    * recovery-credit.routes.ts:1854, 2061 do not filter by customerId or branch.
+    * catalog-inventory.routes.ts:55-65 exposes purchasePrice and wholesale /
+      distributor pricing tiers.
+
+Runtime API Testing (Read-Only GET Probes — cust1 = Madina Cash & Carry):
+  - Unlinked CUSTOMER -> GET /api/v1/sales:
+      status = 403 (PASS)
+  - cust1 -> GET /api/v1/sales:
+      status = 200, 9 orders, allOwn = true (PASS)
+  - cust1 -> GET /api/v1/channels/secondary/overview:
+      status = 200; with ?customerId=<cust2>: status = 403 (PASS)
+  - cust1 -> GET /api/v1/channels/primary/overview:
+      status = 403 (PASS)
+  - cust1 -> GET /api/v1/recovery/ledger?partyType=CUSTOMER&partyId=<cust1>:
+      status = 200; with <cust2>: status = 403 (PASS)
+  - cust1 -> GET /api/v1/logistics/overview:
+      status = 200, warehouseStockBatches = 0 (filtered by customerId, not
+      createdBy) (PASS)
+  - cust1 -> GET /api/v1/inventory/balances:
+      status = 403 (PASS)
+  - cust1 -> GET /api/v1/bi/overview:
+      status = 403 (PASS)
+  - cust1 -> GET /api/v1/dashboard/summary:
+      status = 200, totalStockValue = 1011244, totalCustomers = 3,
+      activeDistributors = 4, yearlySales = 726520, plus company COGS,
+      grossProfit, netProfit, expenses, purchases, lowStockAlerts,
+      expiringProducts.
+      [LEAK CONFIRMED — HIGH RISK]
+  - cust1 -> GET /api/v1/recovery/targets:
+      status = 200, no customerId or branch filter.
+      [LEAK CONFIRMED — HIGH RISK]
+  - cust1 -> GET /api/v1/recovery/reports/daily-collections:
+      status = 200, keys returned:
+      ["fromDate","toDate","totalReceiptsCount","totalCollectedAmount",
+       "proratedTargetAmount","collectionEfficiencyPct","byMethod",
+       "bySalesman","byDate","items"]
+      with no customerId or branch filter.
+      [LEAK CONFIRMED — HIGH RISK]
+  - cust1 -> GET /api/v1/products:
+      status = 200, hasPurchasePrice = true.
+      [LEAK CONFIRMED — MEDIUM RISK]
+
+Note: Write endpoints (POST /sales-orders, POST /receipts, POST /returns,
+POST /claims) were NOT executed with live mutations in this read-only audit.
+
+--------------------------------------------------------------------------------
+ITEM 4: All 14 Child-Table RLS Policies — [PASS]
+--------------------------------------------------------------------------------
+Live Database Verification (pg_policies as ai_studio_app_user):
+  All 14 tables have:
+    policyname = 'tenant_isolation'
+    permissive = 'PERMISSIVE'
+    roles      = '{public}'
+    cmd        = 'ALL'
+    qual === with_check (100% identical)
+
+Live Isolation Matrix (BEGIN ... ROLLBACK):
+
+Table Name                 | FK -> Parent Table               | Empty | CmpA | CmpB | PermB
+---------------------------+----------------------------------+-------+------+------+------
+distributor_grn_items      | distributor_grn_id               |     0 |    3 |    0 |     0
+                           |   -> distributor_goods_receipts  |       |      |      |
+goods_receipt_items        | goods_receipt_id                 |     0 |    1 |    0 |     0
+                           |   -> goods_receipts              |       |      |      |
+packing_carton_items*      | carton_id                        |     0 |    0 |    0 |     0
+                           |   -> packing_cartons             |       |      |      |
+payroll_items*             | payroll_run_id                   |     0 |    0 |    0 |     0
+                           |   -> payroll_runs                |       |      |      |
+pick_list_items*           | pick_list_id                     |     0 |    0 |    0 |     0
+                           |   -> pick_lists                  |       |      |      |
+purchase_items             | purchase_id                      |     0 |    1 |    0 |     0
+                           |   -> purchases                   |       |      |      |
+return_items               | return_id                        |     0 |    7 |    0 |     0
+                           |   -> returns                     |       |      |      |
+sales_invoice_items        | sales_invoice_id                 |     0 |    4 |    0 |     0
+                           |   -> sales_invoices              |       |      |      |
+sales_order_items          | sales_order_id                   |     0 |   21 |    0 |     0
+                           |   -> sales_orders                |       |      |      |
+secondary_invoice_items    | secondary_invoice_id             |     0 |    2 |    0 |     0
+                           |   -> secondary_invoices          |       |      |      |
+secondary_order_items      | secondary_order_id               |     0 |    4 |    0 |     0
+                           |   -> secondary_orders            |       |      |      |
+secondary_return_items     | secondary_return_id              |     0 |    2 |    0 |     0
+                           |   -> secondary_returns           |       |      |      |
+tertiary_sales_items       | tertiary_report_id               |     0 |    4 |    0 |     0
+                           |   -> tertiary_sales_reports      |       |      |      |
+warehouse_transfer_items   | transfer_id                      |     0 |    1 |    0 |     0
+                           |   -> warehouse_transfers         |       |      |      |
+
+  Columns: Empty = strict_empty, CmpA = strict_compA, CmpB = strict_compB,
+           PermB = permissive_compB.
+  * Table currently contains 0 rows (policy verified via pg_policies catalog;
+    non-zero row filtering not empirically observable without inserting data).
+
+Live Cross-Tenant DML Tests (BEGIN ... ROLLBACK, as compB under STRICT
+targeting compA records):
+  - sales_order_items:
+      UPDATE -> 0 rows affected
+      DELETE -> 0 rows affected
+      INSERT -> REJECTED with PostgreSQL error 42501 (RLS violation)
+  - secondary_invoice_items:
+      INSERT -> REJECTED with PostgreSQL error 42501 (RLS violation)
+
+--------------------------------------------------------------------------------
+ITEM 5: ENABLE and FORCE ROW LEVEL SECURITY Settings — [PASS]
+--------------------------------------------------------------------------------
+Live Database Verification (pg_class):
+  - All 14 child tables: relrowsecurity = true, relforcerowsecurity = true.
+  - Public schema totals:
+      total    = 141
+      enabled  = 134
+      forced   = 135
+      disabled = 7
+  - Disabled tables (7 global non-tenant tables):
+      companies, organizations, permissions, role_permissions, roles,
+      user_roles, users
+  - Zero tenant tables are enabled without FORCE.
+  - Minor catalog note: companies has relrowsecurity = false and
+    relforcerowsecurity = true (harmless while ENABLE is off).
+
+--------------------------------------------------------------------------------
+ITEM 6: Parent-Join Tenant Isolation Policies — [PASS]
+--------------------------------------------------------------------------------
+Exact Verified Policy Expression (qual === with_check on all 14 child tables):
+
+  EXISTS (
+    SELECT 1 FROM <parent> p
+    WHERE p.id = <child>.<fk>
+      AND (
+        (
+          COALESCE(NULLIF(current_setting('app.rls_mode', true), ''), 'PERMISSIVE') <> 'STRICT'
+          AND COALESCE(NULLIF(current_setting('app.company_id', true), ''), '') = ''
+          AND COALESCE(NULLIF(current_setting('app.current_company_id', true), ''), '') = ''
+        )
+        OR p.company_id::text = NULLIF(current_setting('app.company_id', true), '')
+        OR p.company_id::text = NULLIF(current_setting('app.current_company_id', true), '')
+      )
+  )
+
+Subtle Parent-vs-Child Asymmetry Discovered:
+  - The 14 NEW child policies check BOTH app.company_id = '' AND
+    app.current_company_id = '' in the PERMISSIVE fallback clause (so setting
+    app.company_id alone enforces isolation — confirmed by permissive_compB = 0).
+  - The 120 PRE-EXISTING parent-table policies (verified live on customers,
+    sales_orders, secondary_invoices, and in scripts/re-enable-rls.ts:49-52)
+    check ONLY app.current_company_id = '' in the fallback clause.
+  - HTTP API calls via withTenantTx are unaffected (it sets both
+    app.rls_mode = 'STRICT' and app.company_id), but ad-hoc scripts setting
+    only app.company_id without STRICT will NOT isolate parent tables.
+
+--------------------------------------------------------------------------------
+ITEM 7: All 7 Previously Unfiltered Child Queries — [PARTIAL]
+--------------------------------------------------------------------------------
+All 7 Phase 1-targeted queries verified FIXED (innerJoin + companyId filter):
+  1. src/server/routes/sales-channels.routes.ts:450
+     (secondaryInvoiceItems -> innerJoin(secondaryInvoices))
+  2. src/server/routes/sales-channels.routes.ts:1406
+     (tertiarySalesItems -> innerJoin(tertiarySalesReports))
+  3. src/server/routes/sales-channels.routes.ts:2022
+     (salesInvoiceItems -> innerJoin(salesInvoices))
+  4. src/server/routes/sales-channels.routes.ts:2039
+     (secondaryInvoiceItems -> innerJoin(secondaryInvoices))
+  5. src/server/routes/sales-channels.routes.ts:2055
+     (tertiarySalesItems -> innerJoin(tertiarySalesReports))
+  6. src/server/services/distributor-portal.service.ts:636
+     (salesInvoiceItems -> innerJoin(salesInvoices) + distributorId)
+  7. src/server/services/bi-forecasting.service.ts:230
+     (purchaseItems -> innerJoin(purchases))
+
+DISCREPANCY — 8th Unfiltered Child Query Found (Missed in Phase 1):
+  8. src/server/routes/field-portal-finance.routes.ts:912
+       const payItemsAll = scopedPayRuns.length > 0
+         ? await tx.select().from(payrollItems)
+         : [];
+     Runs inside withTenantTx (so DB-level STRICT RLS on payroll_items prevents
+     cross-company leakage) and indexes into incByRunId looked up by
+     scopedPayRuns IDs. Practical risk is LOW, but no explicit Drizzle
+     .innerJoin() or .where() clause exists.
+
+--------------------------------------------------------------------------------
+ITEM 8: Scheme Reservation Transaction Atomicity — [PARTIAL]
+--------------------------------------------------------------------------------
+Source-Code Inspection (PASS):
+  - src/server/services/mobile-salesman-sync.service.ts:478 calls
+    evaluateAndCalculateSchemes(tx, { ...schemeInput, reserve: false }) BEFORE
+    REJECT_ON_MISMATCH (lines 482-499) and creditHold/creditLimit checks
+    (lines 502-524), then calls reserve: true at line 527 right before
+    inserting salesOrders / salesOrderItems / schemeApplications.
+  - Post-lock projectedAfterReserve > effectiveLimit check throws
+    HttpError(409) (lines 531-539).
+  - processUnifiedBatchSync (lines 1008-1060) wraps each order in
+    SAVEPOINT mob_ord_<i> / ROLLBACK TO SAVEPOINT / RELEASE SAVEPOINT; rethrows
+    403 (aborting batch cleanly) and rolls back savepoint on CONFLICT or 409.
+  - src/server/routes/routes-beats.routes.ts:1935, 1952
+    (POST /mobile/salesman/visit-order) uses the same reserve: false preview
+    followed by reserve: true.
+  - Other call sites (trade.routes.ts:1105, field-portal-finance.routes.ts:244,
+    735, van-sales.routes.ts:1354, 1892) execute inside withTenantTx where
+    thrown HttpError rolls back the entire transaction.
+
+Runtime Testing (NOT RE-VERIFIED — Read-Only Constraint):
+  - Live mutation replay of scheme budget reservation was NOT re-executed
+    during this read-only audit. Prior Phase 1 test suite
+    (scripts/test-phase1-security.ts Issue E) reported passing earlier.
+
+--------------------------------------------------------------------------------
+ITEM 9: Firebase Authentication & Tenant-Context Resolution — [PARTIAL]
+--------------------------------------------------------------------------------
+Source-Code Inspection (src/middleware/auth.ts):
+  - requireAuth (lines 281-304) strictly requires a Bearer token verified via
+    adminAuth.verifyIdToken(token) with NO dev bypass.
+  - resolveTenantContext (lines 54-279):
+      * Requires email + email_verified === true.
+      * Restricts auto isSuperAdmin bootstrap strictly to
+        getAuthorizedSuperAdminEmail() (sideaismail828@gmail.com or
+        ERP_SUPER_ADMIN_EMAIL).
+      * Checks dbUser.isActive.
+      * Populates customerId: activeAssignment.customerId ?? null (line 276).
+      * Blocks non-Super-Admin cross-company (x-company-id -> 403) and
+        cross-branch (x-branch-id -> 403) header switching.
+  - Global-table queries (users lastLoginAt update line 74, ensureSeedData
+    line 122) execute outside withTenantTx.
+
+Runtime API Testing (Live Port 3000):
+  - GET /api/health -> 200 (public, expected).
+  - All 12 tested protected endpoints returned 401 for BOTH missing
+    Authorization header AND invalid "Bearer invalid.jwt.token":
+      1.  /api/v1/auth/me
+      2.  /api/v1/dashboard/summary
+      3.  /api/v1/customers
+      4.  /api/v1/inventory/balances
+      5.  /api/v1/inventory/ledger
+      6.  /api/v1/sales
+      7.  /api/v1/channels/secondary/overview
+      8.  /api/v1/mobile/salesman/sync-bundle
+      9.  /api/v1/claims/overview
+      10. /api/v1/recovery/overview
+      11. /api/v1/logistics/overview
+      12. /api/v1/bi/overview
+
+Unverified Item:
+  - End-to-end login with a real signed Firebase ID token (Google Sign-In JWT)
+    could NOT be verified headless without user credentials.
+
+--------------------------------------------------------------------------------
+ITEM 10: Existing 13-Role Permission Integrity — [PASS]
+--------------------------------------------------------------------------------
+Live Database Verification (256 total permissions in permissions table):
+
+Role              | Level | Perms | Users | Notable Observations
+------------------+-------+-------+-------+-------------------------------------
+SUPER_ADMIN       | L1    |   256 |     1 | sideaismail828@gmail.com
+GROUP_ADMIN       | L2    |   256 |     0 | Intact
+COMPANY_ADMIN     | L3    |   256 |     0 | Intact
+GENERAL_MANAGER   | L4    |    93 |     0 | Intact
+REGIONAL_MANAGER  | L5    |   113 |     0 | Intact
+BRANCH_MANAGER    | L6    |   118 |     0 | Intact
+ACCOUNTANT        | L7    |    71 |     0 | Intact
+PURCHASE_MANAGER  | L7    |    39 |     0 | Intact
+SALES_MANAGER     | L7    |    98 |     0 | Intact
+WAREHOUSE_MANAGER | L7    |    59 |     0 | Intact
+SALESMAN          | L9    |    28 |     0 | Has logistics:view/print,
+                  |       |       |       | barcode:view, van_sales:view/create,
+                  |       |       |       | warehouses:view, dashboard:view,
+                  |       |       |       | bi_analytics:view, recovery:*,
+                  |       |       |       | commissions:view/print, routes:view
+DISTRIBUTOR       | L10   |    25 |     0 | Still has accounting:view & print in
+                  |       |       |       | DB (route blocked with 403)
+CUSTOMER          | L11   |    15 |     0 | claims:create/view, dashboard:view,
+                  |       |       |       | logistics:view, notifications:view,
+                  |       |       |       | products:view, recovery:view,
+                  |       |       |       | returns:create/view,
+                  |       |       |       | sales:create/print/view,
+                  |       |       |       | sales_channels:create/view,
+                  |       |       |       | schemes:view
+
+--------------------------------------------------------------------------------
+ITEM 11: Customer Account Linking for Existing CUSTOMER Users
+         [PASS (Schema) / N/A — 0 Live CUSTOMER Users]
+--------------------------------------------------------------------------------
+Live Database Verification:
+  - Column:      user_roles.customer_id (uuid, is_nullable = YES, default = null)
+  - Foreign Key: user_roles_customer_id_fkey
+                 FOREIGN KEY (customer_id) REFERENCES customers(id)
+  - Index:       idx_user_roles_customer (btree (customer_id))
+  - Live Users:  1 total user (SUPER_ADMIN).
+                 0 CUSTOMER, 0 DISTRIBUTOR, 0 SALESMAN user_roles rows exist.
+
+Conclusion:
+  - No existing CUSTOMER user is orphaned or broken.
+  - Future CUSTOMER role assignments must supply customer_id via
+    POST /api/v1/users/assign-role, otherwise hardened endpoints return 403
+    (note: unlinked CUSTOMER can still hit unpatched /dashboard/summary and
+    /recovery/reports/daily-collections until remediated).
+
+--------------------------------------------------------------------------------
+ITEM 12: CLI and Seed-Script RLS Fallback Behaviour — [PASS (Residual Risks)]
+--------------------------------------------------------------------------------
+Live Database Verification:
+  - 134 / 134 RLS policies retain the unset-session PERMISSIVE fallback.
+  - Non-superuser BEGIN ... ROLLBACK probe with NO session variables set
+    returned all rows across companies (e.g., sales_order_items: 21,
+    secondary_invoice_items: 2), preserving CLI / seed.ts compatibility.
+  - scripts/re-enable-rls.ts includes CHILD_PARENT_MAP covering all 14 child
+    tables and reapplies ENABLE + FORCE + parent-join tenant_isolation.
+
+Residual Risks:
+  1. Any backend route executing db.select() outside withTenantTx runs as
+     ai_studio_app_user with unset session vars and silently hits PERMISSIVE
+     mode (no DB-level tenant isolation). (dashboard.routes.ts:276-284 does
+     this intentionally inside if (tenant.isSuperAdmin); middleware/auth.ts
+     queries global tables.)
+  2. Parent-table policies in scripts/re-enable-rls.ts:49-52 omit
+     app.company_id = '' from the fallback guard (see Item 6).
+
+================================================================================
+5. COMPARISON VS. PREVIOUS PHASE 1 COMPLETION REPORT
+================================================================================
+
+1. Claim:  "0 unfiltered child-table select().from(...) queries remain anywhere
+            under src/server/"
+   Actual: INACCURATE — 1 remains: payrollItems at
+           src/server/routes/field-portal-finance.routes.ts:912 (mitigated at
+           DB layer by STRICT RLS).
+
+2. Claim:  Complete cross-distributor SALESMAN isolation & cost protection.
+   Actual: INCOMPLETE — SALESMAN can read branch-wide customers, distributors,
+           routes, visits, and warehouse unitCost / stockValue via
+           /logistics/overview, /van-sales/overview, /routes,
+           /routes/visits/list, and /dashboard/summary.
+
+3. Claim:  Complete DISTRIBUTOR inventory & cost-data isolation.
+   Actual: INCOMPLETE — /dashboard/summary leaks company-wide totalStockValue
+           (1011244), grossProfit (60556.95), COGS/expenses/purchases (and
+           fails open when distributorId is null); /products exposes
+           purchasePrice; /recovery/targets & /recovery/reports/daily-collections
+           lack distributorId scoping.
+
+4. Claim:  Complete CUSTOMER transaction isolation.
+   Actual: INCOMPLETE — /dashboard/summary exposes company-wide KPIs
+           (totalStockValue: 1011244, yearlySales: 726520, totalCustomers: 3,
+           activeDistributors: 4); /recovery/targets &
+           /recovery/reports/daily-collections return 200 unfiltered;
+           /products exposes purchasePrice.
+
+5. Claim:  Uniform RLS fallback semantics.
+   Actual: NUANCE OMITTED — 14 new child policies check both app.company_id and
+           app.current_company_id; 120 pre-existing parent policies only check
+           app.current_company_id.
+
+================================================================================
+6. PRIORITIZED REMAINING SECURITY RISKS
+================================================================================
+
+HIGH SEVERITY:
+  [H1] GET /api/v1/dashboard/summary
+       src/server/routes/dashboard.routes.ts:64-307
+       Leaks company-wide totalStockValue (1011244), grossProfit (60556.95),
+       COGS, expenses, purchases, alerts, and counts to DISTRIBUTOR & CUSTOMER;
+       leaks branch-wide totalStockValue (917600) & company profit metrics to
+       SALESMAN; fails OPEN for unlinked DISTRIBUTOR (line 87).
+
+  [H2] GET /api/v1/logistics/overview
+       src/server/routes/warehouse-logistics.routes.ts:75-464
+       Leaks 5 warehouse stock batches with unitCost, 2 cross-distributor
+       customers, and 3 Lahore distributors to SALESMAN.
+
+  [H3] GET /api/v1/van-sales/overview
+       src/server/routes/van-sales.routes.ts:160-255
+       Exposes cross-distributor branch customers (2) and weightedAvgCost-
+       derived stockValue to SALESMAN.
+
+  [H4] GET /api/v1/recovery/targets & GET /api/v1/recovery/reports/daily-collections
+       src/server/routes/recovery-credit.routes.ts:1854, 2061
+       Return 200 without customerId, distributorId, or salesmanId scoping
+       (company-wide for DISTRIBUTOR & CUSTOMER since neither is in
+       isBranchScopedRole at tenant-guard.ts:15).
+
+MEDIUM SEVERITY:
+  [M1] GET /api/v1/routes & GET /api/v1/routes/visits/list
+       src/server/routes/routes-beats.routes.ts:300, 743
+       Expose all branch routes (4) and visits (13) across salesmen and
+       distributors to SALESMAN.
+
+  [M2] POST /api/v1/recovery/credit-releases & POST /api/v1/recovery/followups
+       src/server/routes/recovery-credit.routes.ts:1058, 1299
+       Branch-only checks; no distributor or salesman ownership check.
+
+  [M3] GET /api/v1/products
+       src/server/routes/catalog-inventory.routes.ts:55-65
+       Exposes purchasePrice (and wholesale tiers) to DISTRIBUTOR, SALESMAN,
+       and CUSTOMER.
+
+  [M4] Overly broad role_permissions grants in PostgreSQL
+       DISTRIBUTOR retains accounting:view/print; SALESMAN retains
+       logistics:view/print, barcode:view, and warehouses:view.
+
+LOW SEVERITY:
+  [L1] GET /api/v1/barcode/overview
+       src/server/routes/barcode.routes.ts:64-165
+       Branch-only filtering for SALESMAN plus global users list lookup.
+
+  [L2] Unfiltered payrollItems query
+       src/server/routes/field-portal-finance.routes.ts:912
+       Protected by STRICT RLS inside withTenantTx; lacks explicit Drizzle
+       innerJoin / where filter.
+
+  [L3] Parent-table PERMISSIVE RLS fallback
+       scripts/re-enable-rls.ts:49-52
+       Omits app.company_id = '' check; any non-withTenantTx query defaults
+       to PERMISSIVE mode.
+
+================================================================================
+7. ITEMS NOT RE-VERIFIED (READ-ONLY AUDIT CONSTRAINT)
+================================================================================
+
+  - Real signed Firebase ID token authentication (no interactive user JWT).
+  - Mutating write endpoints (POST /sales-orders, POST /receipts,
+    POST /returns, POST /claims, and scripts/test-phase1-security.ts replay).
+  - Live scheme reservation budget atomicity replay.
+  - Non-zero row filtering on 3 currently empty child tables:
+      packing_carton_items (0), payroll_items (0), pick_list_items (0).
+  - Linked SALESMAN / CUSTOMER end-to-end DB user accounts (SM-LHE-01 &
+    SM-KHI-01 have employees.user_id = null; 0 CUSTOMER/DISTRIBUTOR/SALESMAN
+    rows exist in user_roles).
+
+================================================================================
+8. INTEGRITY PROOF — NO CODE OR DATA MODIFIED DURING AUDIT
+================================================================================
+
+Workspace Version Control Status:
+  Not a Git repository (git status: fatal: not a git repository).
+  Total files hashed across src, drizzle, scripts: 93 (+ server.ts, package.json)
+
+SHA-256 Tree Hash Command:
+  find src drizzle scripts server.ts package.json -type f | sort | xargs sha256sum | sha256sum
+
+  BEFORE: 1c6b9e78547dd83beee270f79462c9286454f0d1155a708ccd4bda0a510e8c0f
+  AFTER:  1c6b9e78547dd83beee270f79462c9286454f0d1155a708ccd4bda0a510e8c0f
+  MATCH:  IDENTICAL
+
+Live PostgreSQL Row Counts (16 Key Tables — All DML Probes Rolled Back):
+
+  Table              | Before | After
+  -------------------+--------+------
+  users              |      1 |     1
+  user_roles         |      1 |     1
+  customers          |      3 |     3
+  distributors       |      4 |     4
+  salesmen           |      2 |     2
+  sales_orders       |     21 |    21
+  sales_invoices     |      5 |     5
+  secondary_orders   |      4 |     4
+  secondary_invoices |      3 |     3
+  receipts           |     27 |    27
+  returns            |      8 |     8
+  claims             |     14 |    14
+  trade_schemes      |      1 |     1
+  journal_entries    |     36 |    36
+  audit_logs         |     98 |    98
+  mobile_sync_logs   |     85 |    85
+
+Financial & Stock Invariants:
+  gl_line_diff:   0.00
+  gl_header_diff: 0.00
+  neg_stock:      0
+  neg_dist_stock: 0
+
+================================================================================
+END OF REPORT — NO FIXES APPLIED; PHASE 2 NOT STARTED
+================================================================================

@@ -1,0 +1,6 @@
+{
+  "name": "Pakistan Distribution ERP",
+  "description": "Enterprise-grade multi-company distribution ERP for Pakistani FMCG, pharmaceutical, food, beverage, and trading businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

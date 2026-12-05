@@ -1,0 +1,601 @@
+================================================================================
+PAKISTAN NATIONAL MULTI-COMPANY DISTRIBUTION ERP
+PHASE 1.1 — REMAINING SECURITY GAP REMEDIATION REPORT
+================================================================================
+
+Report Date:        2026-12-05
+Baseline Audit:     phase1-independent-security-verification-report-2026-12-05.txt
+Database Engine:    Cloud SQL PostgreSQL (Drizzle ORM)
+DB Application Role: ai_studio_app_user (rolsuper = false, rolbypassrls = false)
+Authentication:     Firebase Authentication + Firebase Admin SDK (verifyIdToken)
+Backend Stack:      Node.js + Express REST APIs
+Frontend Stack:     React + TypeScript + Vite (layout, theme & UI UNCHANGED)
+Scope Status:       Phase 1.1 Remediation Complete — Stopped Prior to Phase 2
+
+--------------------------------------------------------------------------------
+1. EXECUTIVE SUMMARY & REMEDIATION STATUS TABLE
+--------------------------------------------------------------------------------
+
+All verified remaining security and data-isolation gaps identified in the
+2026-12-05 Independent Security Verification Audit have been remediated without
+changing the existing architecture, frontend layout, navigation, theme, database
+engine, authentication provider, or production business data.
+
+Status labels used below:
+  - FIXED & VERIFIED
+  - FIXED — NOT FULLY VERIFIED
+  - NOT FIXED
+  - NOT APPLICABLE
+
++-----+----------------------------------------------+----------+---------------------------+
+| ID  | Audit Finding / Vulnerability Area           | Severity | Remediation Status        |
++-----+----------------------------------------------+----------+---------------------------+
+| G1  | GET /api/v1/dashboard/summary exposes        | CRITICAL | FIXED & VERIFIED          |
+|     | company/branch financials, stock value,      |          |                           |
+|     | COGS, purchases, alerts & fails open         |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G2  | GET /api/v1/logistics/overview leaks         | HIGH     | FIXED & VERIFIED          |
+|     | company batches, unitCost & cross-dist       |          |                           |
+|     | customers/distributors to SALESMAN           |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G3  | Van Sales endpoints lack salesman vehicle/   | HIGH     | FIXED & VERIFIED          |
+|     | run/customer ownership checks & leak         |          |                           |
+|     | stockValue / unitCost / profitability        |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G4  | Routes & Beats endpoints leak sibling-       | HIGH     | FIXED & VERIFIED          |
+|     | salesman / cross-distributor routes,         |          |                           |
+|     | visits, activity logs & analytics            |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G5  | Recovery & Credit Control targets, daily     | HIGH     | FIXED & VERIFIED          |
+|     | collections, credit releases & follow-ups    |          |                           |
+|     | lack strict role & party ownership guards    |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G6  | Product pricing endpoints & overview lookups | HIGH     | FIXED & VERIFIED          |
+|     | expose purchasePrice, minSellingPrice &      |          |                           |
+|     | unauthorized price tiers to external roles   |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G7  | Barcode overview & scan resolve expose       | HIGH     | FIXED & VERIFIED          |
+|     | global users table, warehouse QR/batches &   |          |                           |
+|     | cost fields to external/field roles          |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G8  | HR/Payroll overview runs unfiltered child    | MEDIUM   | FIXED & VERIFIED          |
+|     | table query on payroll_items                 |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G9  | RLS fallback mismatch: 120 parent policies   | HIGH     | FIXED & VERIFIED          |
+|     | checked only app.current_company_id while    |          |                           |
+|     | 14 child policies checked both GUC variables |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G10 | Global companies table had FORCE RLS set     | LOW      | FIXED & VERIFIED          |
+|     | while relrowsecurity was disabled            |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G11 | Excessive least-privilege role_permissions   | MEDIUM   | FIXED & VERIFIED          |
+|     | on SALESMAN (logistics, barcode) and         |          |                           |
+|     | DISTRIBUTOR (accounting)                     |          |                           |
++-----+----------------------------------------------+----------+---------------------------+
+| G12 | Transitive npm package advisories reported   | MEDIUM   | NOT FIXED                 |
+|     | by bun audit (pre-existing upstream deps:    |          | (Needs upstream upgrade;  |
+|     | @grpc/grpc-js, websocket-driver, esbuild)    |          | out of Phase 1.1 scope)   |
++-----+----------------------------------------------+----------+---------------------------+
+| G13 | Live Google-signed Firebase ID token browser | INFO     | FIXED — NOT FULLY         |
+|     | login E2E test from headless CLI             |          | VERIFIED (401 gate live;  |
+|     |                                              |          | interactive OAuth manual) |
++-----+----------------------------------------------+----------+---------------------------+
+
+--------------------------------------------------------------------------------
+2. FINDING-BY-FINDING TECHNICAL REMEDIATION DETAILS
+--------------------------------------------------------------------------------
+
+2.1 Shared Tenant Cost & Product Sanitization Helpers
+    File: src/server/services/tenant-guard.ts
+    - Added canViewInternalCosts(tenant) restricting internal cost, margin,
+      weighted average cost, and company profitability visibility to internal
+      management/staff roles (excluding DISTRIBUTOR, SALESMAN, CUSTOMER).
+    - Added sanitizeProductForTenant(tenant, product):
+        * DISTRIBUTOR: omits purchasePrice and minSellingPrice (retains
+          distributorPrice, tradePrice, wholesalePrice, retailPrice).
+        * SALESMAN: omits purchasePrice, minSellingPrice, and distributorPrice.
+        * CUSTOMER: omits purchasePrice, minSellingPrice, distributorPrice,
+          wholesalePrice, and tradePrice.
+        * Internal / management / SUPER_ADMIN roles: full product record.
+    - Updated withTenantTx() to set transaction-local app.rls_mode = 'STRICT',
+      app.company_id, AND app.current_company_id uniformly.
+    - Updated writeAuditLog() in src/middleware/auth.ts to run inside a
+      transaction setting app.rls_mode = 'STRICT', app.company_id, and
+      app.current_company_id.
+
+2.2 Executive Dashboard Summary (G1)
+    File: src/server/routes/dashboard.routes.ts
+    Endpoint: GET /api/v1/dashboard/summary
+    - Fails closed with HTTP 403 for unlinked DISTRIBUTOR (missing
+      distributorId), unlinked SALESMAN (no active salesmen profile), and
+      unlinked CUSTOMER (missing customerId).
+    - Rejects cross-scope ?distributorId= and ?salesmanId= query tampering with
+      HTTP 403.
+    - Omits totalPurchases, grossProfit, netProfit, and totalStockValue from
+      the kpis object for DISTRIBUTOR, SALESMAN, and CUSTOMER.
+    - Returns empty alerts.lowStockAlerts, charts.regionSales, and
+      charts.companySales for external/field roles.
+    - For DISTRIBUTOR, scopes alerts.expiringProducts strictly to that
+      distributor's own distributor_inventory_balances rows (no company
+      warehouse stock, no other distributor's stock, no cost columns).
+    - For SALESMAN and CUSTOMER, alerts.expiringProducts is empty.
+    - Preserves full KPIs for COMPANY_ADMIN and cross-company charts.companySales
+      for SUPER_ADMIN (executed per company inside withTenantTx).
+    - Routes error handling through sendRouteError for consistent status codes.
+
+2.3 Warehouse & Logistics Overview (G2)
+    File: src/server/routes/warehouse-logistics.routes.ts
+    Endpoint: GET /api/v1/logistics/overview
+    - Added SALESMAN scoping via resolveAuthenticatedSalesman() returning HTTP
+      403 if unlinked.
+    - Included SALESMAN alongside DISTRIBUTOR and CUSTOMER in isExternalParty,
+      returning empty company warehouses, zones, bins, receivingQueue,
+      pendingPurchaseOrders, loadingSheets, suppliers, and drivers.
+    - Kept warehouseStockBatches strictly empty ([]) for external/field roles
+      (DISTRIBUTOR, SALESMAN, CUSTOMER) so company warehouse batch IDs and
+      unitCost values are never exposed or mixed with distributor stock.
+      (Distributors view their own stock via /api/v1/inventory/balances and
+      /api/v1/channels/primary|secondary/overview.)
+    - Scoped orders, invoices, delivery challans, and customer lookups using
+      filterCustomersForSalesman() and distributor/customer ownership predicates.
+    - Stripped cogsTotal from salesInvoices when !canViewInternalCosts(tenant).
+    - Sanitized lookups.products via sanitizeProductForTenant(tenant, p).
+
+2.4 Van Sales Ownership & Cost Protection (G3)
+    File: src/server/routes/van-sales.routes.ts
+    - Blocks CUSTOMER and DISTRIBUTOR with HTTP 403.
+    - Blocks SALESMAN from registering vehicles (POST /van-sales/vehicles) or
+      posting opening stock (POST /van-sales/vehicles/:id/opening-stock).
+    - Enforces salesman ownership of assigned vehicles, daily runs, and
+      permitted customers (assertSalesmanOwnsVehicle, assertSalesmanOwnsRun,
+      assertSalesmanCustomerAccess) across:
+        * GET  /api/v1/van-sales/overview
+        * GET  /api/v1/van-sales/vehicles/:id/stock
+        * GET  /api/v1/van-sales/runs
+        * GET  /api/v1/van-sales/runs/:id
+        * POST /api/v1/van-sales/runs
+        * POST /api/v1/van-sales/runs/:id/load
+        * POST /api/v1/van-sales/runs/:id/sales
+        * POST /api/v1/van-sales/runs/:id/returns
+        * POST /api/v1/van-sales/runs/:id/return-unsold
+        * POST /api/v1/van-sales/runs/:id/collections
+        * POST /api/v1/van-sales/runs/:id/expenses
+    - Blocks distributor-linked salesmen from loading from company warehouses.
+    - Omits stockValue, weightedAvgCost, unitCost, and cogsTotal when
+      !canViewInternalCosts(tenant).
+    - Returns HTTP 403 on GET /api/v1/van-sales/reports/profitability for roles
+      without internal cost visibility.
+    - Sanitizes product lookup lists via sanitizeProductForTenant().
+
+2.5 Routes & Beats Isolation (G4)
+    File: src/server/routes/routes-beats.routes.ts
+    - Added resolveRouteReaderScope(), assertRouteQuerySalesmanAllowed(), and
+      assertRouteOwnershipAllowed(); strengthened assertSalesmanAccess().
+    - Rejects CUSTOMER with HTTP 403 across route endpoints (even if a custom
+      routes:view permission were manually granted).
+    - Enforces strict own-salesman scoping for SALESMAN and own-distributor
+      salesmen scoping for DISTRIBUTOR, rejecting cross-scope query parameters
+      with HTTP 403 across:
+        * GET  /api/v1/beats
+        * GET  /api/v1/territories-summary
+        * GET  /api/v1/routes
+        * POST /api/v1/routes
+        * GET  /api/v1/routes/schedules/list
+        * GET  /api/v1/routes/visits/list
+        * GET  /api/v1/routes/activity-logs
+        * GET  /api/v1/routes/analytics/planned-vs-actual
+        * GET  /api/v1/routes/analytics/salesman-performance
+        * GET  /api/v1/routes/:id
+        * PUT  /api/v1/routes/:id
+        * POST /api/v1/routes/:id/assign-salesman
+    - Added missing eq(salesmen.branchId, tenant.branchId) filter for
+      BRANCH_MANAGER and WAREHOUSE_MANAGER on visits, activity logs, and
+      planned-vs-actual analytics (plus HTTP 403 on cross-branch ?branchId=).
+
+2.6 Recovery & Credit Control Hardening (G5)
+    File: src/server/routes/recovery-credit.routes.ts
+    - Added assertRecoveryPartyOwnership() to enforce tenant, branch,
+      distributor, salesman, and customer ownership boundaries.
+    - Hardened endpoints:
+        * POST  /api/v1/recovery/credit-releases — verifies party ownership and
+                salesOrderId branch + party match.
+        * POST  /api/v1/recovery/followups — rejects CUSTOMER (403), verifies
+                party ownership and salesInvoiceId branch + party match,
+                rejects spoofed salesmanId, pins salesmanId = callerSm.id for
+                SALESMAN, verifies DISTRIBUTOR owns target salesmanId.
+        * PATCH /api/v1/recovery/followups/:id/commitment — rejects CUSTOMER
+                (403) and enforces party ownership.
+        * GET   /api/v1/recovery/targets — strict per-role filtering; no
+                COMPANY or BRANCH target leakage to external/field roles.
+        * POST  /api/v1/recovery/targets — rejects CUSTOMER, SALESMAN, and
+                DISTRIBUTOR with HTTP 403.
+        * GET   /api/v1/recovery/reports/daily-collections — strict per-role
+                receipt filtering, HTTP 403 on foreign salesmanId, role-scoped
+                monthTargetAmt (never falls back to company target for external
+                roles), and masks depositAccountName as 'Payment Account' for
+                CUSTOMER.
+
+2.7 Product Catalog & Overview Lookups Cost Sanitization (G6)
+    Files:
+    - src/server/routes/catalog-inventory.routes.ts (GET /api/v1/products)
+    - src/server/routes/field-portal-finance.routes.ts (mobile sync bundle)
+    - src/server/routes/sales-channels.routes.ts (secondary metadata lookup)
+    - src/server/routes/commissions.routes.ts (commissions overview lookup)
+    - src/server/routes/warehouse-logistics.routes.ts (logistics lookup)
+    - src/server/routes/van-sales.routes.ts (van sales overview lookup)
+    - src/server/routes/barcode.routes.ts (barcode overview & scan resolve)
+    All product lists map rows through sanitizeProductForTenant(tenant, row).
+
+2.8 Barcode Module & Global Users Query Fix (G7)
+    File: src/server/routes/barcode.routes.ts
+    - Replaced unscoped tx.select().from(users) with a tenant-scoped join on
+      userRoles filtered by eq(userRoles.companyId, cid), omitting email when
+      !canViewInternalCosts(tenant).
+    - GET /api/v1/barcode/overview:
+        * Blocks CUSTOMER (HTTP 403).
+        * Fails closed with HTTP 403 for unlinked DISTRIBUTOR / SALESMAN.
+        * DISTRIBUTOR sees SKU-only barcodes and empty warehouses, zones, bins,
+          cartons, and batches.
+        * SALESMAN sees only assigned van warehouses (vehicles.assignedSalesmanId),
+          own scan logs (scannedBy === tenant.userId), empty cartons, batches
+          without unitCost/costPrice, and sanitized products.
+        * Branch-scoped managers' cartons filtered by packingSlips.warehouseId.
+    - POST /api/v1/barcode/scan/resolve:
+        * Blocks CUSTOMER (HTTP 403).
+        * Disables includeStockBalances for SALESMAN and DISTRIBUTOR.
+        * Sanitizes resolved product and batch fields.
+        * Rejects HTTP 403 on any warehouseId or non-SKU entity (LOCATION_QR,
+          BATCH_QR, CARTON) outside the caller's assigned van warehouse.
+        * Preserves read-only sanitized SKU barcode lookup compatibility for
+          SALESMAN when holding barcode:view.
+
+2.9 Last Remaining Unfiltered Child-Table Query (G8)
+    File: src/server/routes/field-portal-finance.routes.ts (lines 908-919)
+    - Replaced unfiltered tx.select().from(payrollItems) in GET /api/v1/hr/overview
+      with an explicit innerJoin(payrollRuns, eq(payrollItems.payrollRunId,
+      payrollRuns.id)) filtered by eq(payrollRuns.companyId, cid) and
+      inArray(payrollItems.payrollRunId, scopedRunIds).
+    - Repository grep confirmed ZERO remaining unfiltered child-table queries
+      across all 14 child tables in src/server/.
+
+2.10 PostgreSQL RLS Dual-Variable Consistency & companies NO FORCE RLS (G9, G10)
+    Files:
+    - drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.sql
+    - drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.rollback.sql
+    - scripts/apply-phase1.1-migration.ts
+    - scripts/re-enable-rls.ts
+    - Updated all 120 parent tenant_isolation policies (USING and WITH CHECK)
+      so the PERMISSIVE fallback requires BOTH app.current_company_id AND
+      app.company_id to be empty (matching the 14 child-table policies).
+    - Before migration: setting ONLY app.company_id = <compB> in PERMISSIVE
+      mode allowed parent-table fallback bypass. After migration: returns 0
+      rows on SELECT/UPDATE/DELETE and raises 42501 on INSERT for both parent
+      and child tables.
+    - Removed FORCE ROW LEVEL SECURITY from the global non-tenant companies
+      table (relrowsecurity = false, relforcerowsecurity = false).
+
+2.11 Least-Privilege RBAC Cleanup (G11)
+    Files:
+    - drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.sql
+    - src/db/seed.ts
+    - Removed from SALESMAN (28 -> 25 permissions):
+        * logistics:view
+        * logistics:print
+        * barcode:view
+    - Removed from DISTRIBUTOR (25 -> 23 permissions):
+        * accounting:view
+        * accounting:print
+    - Intentionally retained (operational rationale):
+        * SALESMAN warehouses:view — required by Sales Order warehouse selector
+          dropdown in src/views/TradeOperationsView.tsx:491.
+        * DISTRIBUTOR logistics:view, logistics:print — required for own
+          delivery challan / dispatch tracking (backend strips all company
+          warehouses, batches, bins, receiving queue, POs, suppliers, costs).
+
+--------------------------------------------------------------------------------
+3. EXACT LIST OF MODIFIED & CREATED FILES
+--------------------------------------------------------------------------------
+
+Modified Backend & Schema/Seed Files (12):
+  1. src/server/services/tenant-guard.ts
+  2. src/middleware/auth.ts
+  3. src/server/routes/dashboard.routes.ts
+  4. src/server/routes/warehouse-logistics.routes.ts
+  5. src/server/routes/van-sales.routes.ts
+  6. src/server/routes/routes-beats.routes.ts
+  7. src/server/routes/recovery-credit.routes.ts
+  8. src/server/routes/catalog-inventory.routes.ts
+  9. src/server/routes/barcode.routes.ts
+ 10. src/server/routes/field-portal-finance.routes.ts
+ 11. src/server/routes/sales-channels.routes.ts
+ 12. src/server/routes/commissions.routes.ts
+ 13. src/db/seed.ts
+ 14. scripts/re-enable-rls.ts
+
+Modified Pre-Existing Test Scripts for Phase 1.1 Expectations (2):
+ 15. scripts/test-warehouse-logistics-module.ts
+       (Updated SALESMAN expected logistics perms from ['view', 'print'] to []
+        to verify all downstream E2E warehouse/logistics tests.)
+ 16. scripts/test-recovery-credit-module.ts
+       (Linked temporary test employee record userId: user.id so the SALESMAN
+        test actor satisfies fail-closed salesman profile verification.)
+
+Created Files (5):
+ 17. drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.sql
+ 18. drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.rollback.sql
+ 19. scripts/apply-phase1.1-migration.ts
+ 20. scripts/test-phase1.1-security.ts
+ 21. phase1.1-security-remediation-report-2026-12-05.txt
+
+Updated Documentation (1):
+ 22. walkthrough.md
+
+Frontend layout/theme/UI files modified: NONE (0).
+
+--------------------------------------------------------------------------------
+4. EXACT LIST OF HARDENED API ENDPOINTS
+--------------------------------------------------------------------------------
+
+  - GET   /api/v1/dashboard/summary
+  - GET   /api/v1/logistics/overview
+  - GET   /api/v1/van-sales/overview
+  - POST  /api/v1/van-sales/vehicles
+  - POST  /api/v1/van-sales/vehicles/:id/opening-stock
+  - GET   /api/v1/van-sales/vehicles/:id/stock
+  - GET   /api/v1/van-sales/runs
+  - GET   /api/v1/van-sales/runs/:id
+  - POST  /api/v1/van-sales/runs
+  - POST  /api/v1/van-sales/runs/:id/load
+  - POST  /api/v1/van-sales/runs/:id/sales
+  - POST  /api/v1/van-sales/runs/:id/returns
+  - POST  /api/v1/van-sales/runs/:id/return-unsold
+  - POST  /api/v1/van-sales/runs/:id/collections
+  - POST  /api/v1/van-sales/runs/:id/expenses
+  - GET   /api/v1/van-sales/reports/profitability
+  - GET   /api/v1/beats
+  - GET   /api/v1/territories-summary
+  - GET   /api/v1/routes
+  - POST  /api/v1/routes
+  - GET   /api/v1/routes/schedules/list
+  - GET   /api/v1/routes/visits/list
+  - GET   /api/v1/routes/activity-logs
+  - GET   /api/v1/routes/analytics/planned-vs-actual
+  - GET   /api/v1/routes/analytics/salesman-performance
+  - GET   /api/v1/routes/:id
+  - PUT   /api/v1/routes/:id
+  - POST  /api/v1/routes/:id/assign-salesman
+  - POST  /api/v1/recovery/credit-releases
+  - POST  /api/v1/recovery/followups
+  - PATCH /api/v1/recovery/followups/:id/commitment
+  - GET   /api/v1/recovery/targets
+  - POST  /api/v1/recovery/targets
+  - GET   /api/v1/recovery/reports/daily-collections
+  - GET   /api/v1/products
+  - GET   /api/v1/barcode/overview
+  - POST  /api/v1/barcode/scan/resolve
+  - GET   /api/v1/hr/overview
+  - GET   /api/v1/mobile/salesman/sync-bundle (product tier sanitization)
+  - GET   /api/v1/channels/secondary/meta (product tier sanitization)
+  - GET   /api/v1/commissions/overview (product tier sanitization)
+
+--------------------------------------------------------------------------------
+5. DATABASE MIGRATION & ROLLBACK SUMMARY
+--------------------------------------------------------------------------------
+
+Forward Migration:  drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.sql
+Rollback Script:    drizzle/0002_phase1_1_rls_consistency_and_rbac_cleanup.rollback.sql
+Runner Script:      npx tsx scripts/apply-phase1.1-migration.ts (exit code 0)
+
+Live Execution Result:
+  - Transactional update applied cleanly with zero table resets/truncations.
+  - All 120 single-variable parent tenant_isolation policies aligned to require
+    both app.current_company_id and app.company_id empty in PERMISSIVE fallback.
+  - ALTER TABLE public.companies NO FORCE ROW LEVEL SECURITY executed.
+  - 5 over-broad role_permissions rows deleted (3 for SALESMAN, 2 for
+    DISTRIBUTOR).
+  - Rollback SQL script prepared and kept in drizzle/ (not executed).
+
+--------------------------------------------------------------------------------
+6. RLS CONSISTENCY: BEFORE VS AFTER + LIVE APP-USER VERIFICATION
+--------------------------------------------------------------------------------
+
+Database Role Verified Live:
+  {"current_user":"ai_studio_app_user","rolsuper":false,"rolbypassrls":false}
+
+Policy Fallback Variable Consistency (pg_policies, policyname='tenant_isolation'):
+  BEFORE Migration 0002:  both_vars = 14,  single_var = 120, total = 134
+  AFTER  Migration 0002:  both_vars = 134, single_var = 0,   total = 134
+
+Table RLS Class Flags (pg_class, public schema, relkind='r'):
+  enabled_count       = 134
+  forced_count        = 134
+  disabled_but_forced = 0
+
+Global companies Table RLS Flags:
+  {"relname":"companies","relrowsecurity":false,"relforcerowsecurity":false}
+
+Runtime Non-Bypass App User SQL Tests (executed in test-phase1.1-security.ts):
+  - [PASS] RLS-01: STRICT with empty GUC -> 0 rows; STRICT with compA -> visible;
+                   STRICT with compB -> 0 rows.
+  - [PASS] RLS-02: PERMISSIVE with ONLY app.company_id = compB -> 0 rows on BOTH
+                   parent (sales_orders) AND child (sales_order_items), 42501 on
+                   cross-tenant INSERT, 0 rows affected on UPDATE/DELETE.
+  - [PASS] RLS-03: Catalog verification confirms 134/134 dual-variable policies
+                   and companies has NO FORCE RLS.
+
+--------------------------------------------------------------------------------
+7. BEFORE / AFTER 13-ROLE PERMISSION MATRIX (LIVE DB COUNTS)
+--------------------------------------------------------------------------------
+
++--------------------+--------+-------+-------+-----------------------------------+
+| Role Code          | Before | After | Delta | Changes                           |
++--------------------+--------+-------+-------+-----------------------------------+
+| SUPER_ADMIN        |    256 |   256 |     0 | Unchanged                         |
+| GROUP_ADMIN        |    256 |   256 |     0 | Unchanged                         |
+| COMPANY_ADMIN      |    256 |   256 |     0 | Unchanged                         |
+| BRANCH_MANAGER     |    118 |   118 |     0 | Unchanged                         |
+| REGIONAL_MANAGER   |    113 |   113 |     0 | Unchanged                         |
+| SALES_MANAGER      |     98 |    98 |     0 | Unchanged                         |
+| GENERAL_MANAGER    |     93 |    93 |     0 | Unchanged                         |
+| ACCOUNTANT         |     71 |    71 |     0 | Unchanged                         |
+| WAREHOUSE_MANAGER  |     59 |    59 |     0 | Unchanged                         |
+| PURCHASE_MANAGER   |     39 |    39 |     0 | Unchanged                         |
+| SALESMAN           |     28 |    25 |    -3 | Removed: logistics:view,          |
+|                    |        |       |       | logistics:print, barcode:view     |
+|                    |        |       |       | (kept warehouses:view for SO UI)  |
+| DISTRIBUTOR        |     25 |    23 |    -2 | Removed: accounting:view,         |
+|                    |        |       |       | accounting:print                  |
+|                    |        |       |       | (kept logistics:view/print for    |
+|                    |        |       |       | own delivery tracking)            |
+| CUSTOMER           |     15 |    15 |     0 | Unchanged                         |
++--------------------+--------+-------+-------+-----------------------------------+
+
+--------------------------------------------------------------------------------
+8. AUTOMATED TEST & LIVE VERIFICATION OUTPUTS
+--------------------------------------------------------------------------------
+
+All 7 automated database-backed test suites exited with code 0 and performed
+complete fixture cleanup / rollback:
+
+1. Phase 1.1 Security Regression Suite (scripts/test-phase1.1-security.ts)
+   Exit Code: 0  |  Result: 25 PASSED, 0 FAILED
+   Tests: DASH-01..05, LOG-01..03, VAN-01..03, RT-01..02, REC-01..03,
+          PROD-01..02, BC-01..02, RBAC-01, HR-01, RLS-01..03.
+   Note: Re-executed after final TypeScript cleanup -> 25 PASSED, 0 FAILED.
+   Teardown: "Cleanup complete: all temporary Phase 1.1 fixtures removed."
+
+2. Phase 1 Security Regression Suite (scripts/test-phase1-security.ts)
+   Exit Code: 0  |  Result: 15 PASSED, 0 FAILED
+   Tests: Live 401 Firebase auth check, Issues A1..A5, B1..B2, C1..C3, D1..D2,
+          Issue E (atomic scheme reservation & dedup), live DB invariants.
+   Teardown: "[CLEANUP] Removed all temporary test records (p1sec_568fd0)."
+
+3. Barcode & QR Module Suite (scripts/test-barcode-module.ts)
+   Exit Code: 0  |  Result: 9 PASSED, 0 FAILED (ALL 9 BARCODE & QR MODULE TESTS PASSED)
+
+4. Van Sales Module Suite (scripts/test-van-sales-module.ts)
+   Exit Code: 0  |  Result: ALL VAN SALES MANAGEMENT TESTS PASSED 100%
+   (post-cleanup GL diff = 0.00)
+
+5. Beat & Route Module Suite (scripts/test-beat-route-module.ts)
+   Exit Code: 0  |  Result: ALL BEAT & ROUTE MANAGEMENT TESTS PASSED WITH 100% SUCCESS
+   (TRANSACTION ROLLED BACK CLEANLY; GL diff = 0.00, Negative Stock Rows = 0)
+
+6. Warehouse & Logistics Module Suite (scripts/test-warehouse-logistics-module.ts)
+   Exit Code: 0  |  Result: ALL WAREHOUSE & LOGISTICS E2E TESTS PASSED
+   (gl_diff === 0.00, 14/14 Section 15 RLS tables verified, cleaned cleanly)
+
+7. Recovery & Credit Control Suite (scripts/test-recovery-credit-module.ts)
+   Exit Code: 0  |  Result: ALL ADVANCED RECOVERY & CREDIT CONTROL TESTS PASSED 100%
+   (6/6 RLS tables verified, post-cleanup gl_diff = 0.00, cleaned cleanly)
+
+Note on Initial Regression Run Observations:
+  - Prior to keeping warehouseStockBatches strictly empty ([]) for external roles
+    on GET /logistics/overview, test-phase1-security.ts Issue B2 flagged the
+    non-empty array. Tightening /logistics/overview to return [] resolved the
+    mismatch and strengthened isolation.
+  - test-warehouse-logistics-module.ts initially failed at line 142 asserting the
+    old pre-remediation SALESMAN logistics permission count (2 vs 0). Updating
+    that assertion allowed the full 630-line E2E suite to run and pass.
+  - test-recovery-credit-module.ts initially failed at line 677 with HTTP 403
+    ("Your user account is not linked to an active salesman profile") because its
+    mock employee fixture omitted userId. Linking userId: user.id allowed the
+    full 989-line E2E suite to run and pass.
+
+Live Port-3000 Unauthenticated Auth Gate Checks (after dev server restart):
+  GET /api/v1/dashboard/summary  => 401
+  GET /api/v1/products           => 401
+  GET /api/v1/logistics/overview => 401
+  GET /api/v1/van-sales/overview => 401
+  GET /api/v1/routes             => 401
+  GET /api/v1/recovery/targets   => 401
+  GET /api/v1/barcode/overview   => 401
+  GET /api/v1/hr/overview        => 401
+
+Static Child-Table Query Check (src/server/):
+  Output: ZERO_UNFILTERED_CHILD_QUERIES
+
+--------------------------------------------------------------------------------
+9. TYPESCRIPT & PRODUCTION BUILD VERIFICATION
+--------------------------------------------------------------------------------
+
+Co-executed after final edits:
+  - compile_applet (Vite build):  SUCCESS ("Build succeeded - the applet is compiled")
+  - lint_applet (tsc --noEmit):   SUCCESS ("Linting completed successfully", 0 errors)
+
+--------------------------------------------------------------------------------
+10. DATABASE DATA-PRESERVATION PROOF & INVARIANTS
+--------------------------------------------------------------------------------
+
+Row Counts Across 16 Core Tables (Before vs After All Tests & Migration):
+
+  Table                   Before   After   Delta
+  ----------------------  ------   -----   -----
+  users                        1       1       0
+  user_roles                   1       1       0
+  customers                    3       3       0
+  distributors                 4       4       0
+  salesmen                     2       2       0
+  sales_orders                21      21       0
+  sales_invoices               5       5       0
+  secondary_orders             4       4       0
+  secondary_invoices           3       3       0
+  receipts                    27      27       0
+  returns                      8       8       0
+  claims                      14      14       0
+  trade_schemes                1       1       0
+  journal_entries             36      36       0
+  audit_logs                  98      98       0
+  mobile_sync_logs            85      85       0
+
+Accounting & Inventory Invariants:
+  - journal_entry_lines SUM(debit - credit):       0.00
+  - journal_entries     SUM(total_debit - credit): 0.00
+  - inventory_balances  negative qty rows:         0
+  - distributor_inventory_balances negative rows:  0
+
+Zero production records were deleted, truncated, or corrupted.
+
+--------------------------------------------------------------------------------
+11. REMAINING ADVISORIES & FOLLOW-UP ITEMS
+--------------------------------------------------------------------------------
+
+1. Pre-Existing Transitive Dependency Advisories (bun audit baseline):
+   - 5 transitive advisories (3 high, 1 moderate, 1 low) reported in upstream
+     indirect packages:
+       * @grpc/grpc-js (<1.13.6) via firebase / firebase-admin (high / low)
+       * websocket-driver (<0.8.3) via firebase / firebase-admin (high)
+       * esbuild (<=0.24.2) via drizzle-kit / tsx / vite (moderate, dev tooling)
+   - Deferred intentionally to avoid unrequested major upgrades of Firebase,
+     Vite, or Drizzle ORM during security-only remediation. Schedule in a
+     dedicated dependency maintenance window with full regression testing.
+
+2. Future CUSTOMER User Onboarding:
+   - Whenever new CUSTOMER user accounts are assigned in user_roles, ensure
+     user_roles.customer_id is populated at assignment time; unlinked CUSTOMER
+     accounts intentionally fail closed with HTTP 403 across all protected APIs.
+
+3. Live Firebase Console Account Provisioning:
+   - Live DB currently holds 1 user record (SUPER_ADMIN). When DISTRIBUTOR or
+     SALESMAN Firebase accounts are created, link user_roles.distributor_id (for
+     DISTRIBUTOR) and employees.user_id -> salesmen.employee_id (for SALESMAN);
+     unlinked accounts fail closed with HTTP 403.
+
+--------------------------------------------------------------------------------
+12. HONEST DISCLOSURE OF UNVERIFIED ITEMS
+--------------------------------------------------------------------------------
+
+- Interactive browser Google Sign-In producing a freshly signed Google-issued
+  Firebase ID token JWT could not be executed from the headless CLI harness.
+  Mitigation verified:
+    * Unauthenticated and invalid-token HTTP probes against the running port
+      3000 Express server confirmed all protected routes enforce requireAuth
+      and return HTTP 401.
+    * Per-role tenant isolation, ownership checks, cost stripping, and RBAC
+      enforcement were verified end-to-end against real Cloud SQL PostgreSQL
+      data via Express router HTTP servers using live database role_permissions
+      and non-bypass RLS transactions.
+
+================================================================================
+END OF PHASE 1.1 REMEDIATION REPORT — READY FOR REVIEW (STOPPED BEFORE PHASE 2)
+================================================================================
